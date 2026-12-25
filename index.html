@@ -1,38 +1,41 @@
 <!DOCTYPE html>
 <!--
-BLINDSTRIDE: a daily walking game. One file, no build step, no dependencies.
+BLINDSTRIDE: a daily walk-and-rotate game. One file, no build step, no dependencies.
 
 HOW TO RUN
-  Browsers only share location on a secure page, so serve this file over HTTPS or
-  from localhost:
-    On this computer:  python3 -m http.server 8000   then open http://localhost:8000
+  Browsers only share motion sensors on a secure page, so serve this file over HTTPS:
     On a phone:        put index.html on any static HTTPS host and open that link.
-                       http://<your-computer's-ip>:8000 will NOT get location on a phone.
-  Opening the file directly shows the game and runs debug mode, but whether a real
-  walk works from file:// depends on the browser (iPhone Safari refuses).
+                       http://<your-computer's-ip>:8000 will NOT get motion data on a phone.
+    On this computer:  python3 -m http.server 8000   then open http://localhost:8000/?debug=1
+  A computer has no motion sensors, so only debug mode is playable there.
 
-DEBUG MODE (test the reveal and scoring indoors)
-  Add ?debug=1 to the address. GPS is faked and nothing about results is read from or
-  written to storage. Tap Start, Begin walking, then press and hold the black screen
-  for half a second. The hold ends a complete simulated walk of the course.
-  Reload to play the daily again. Optional settings, for example ?debug=1&err=6&noise=1:
-    err=4         how far from the true endpoint the walker stops, in meters
-    noise=0       random GPS jitter per fix, in meters
-    acc=5         GPS accuracy on the Ready screen (above 10 keeps Begin disabled)
-    walkacc=5     GPS accuracy during the walk (above 15 gives "GPS too poor")
-    speed=1.4     walking speed in m/s (above 3 gives "GPS too poor")
-    pause=3       seconds the walker stands still after Begin (0 = sets off at once)
-    walk=8        give up after this many meters (tests the short-walk rules)
-    date=2026-12-26   play the course for another date
+DEBUG MODE (test the reveal and scoring at a desk)
+  Add ?debug=1 to the address. Steps and rotation are simulated as raw sensor readings
+  and go through the real measuring code. Results and stride are never saved.
+  Tap Start, Start again, then press and hold the black screen for half a second (from one
+  second after Start). Optional settings, for example ?debug=1&derr=1.2&aerr=-15:
+    derr=-0.4     distance error in meters: minus is short, plus is long
+    aerr=6        rotation error in degrees: minus is under, plus is over
+    wrong=1       rotate the wrong way
+    steps=0       nobody walks (tests "no steps detected")
+    bias=0        gyroscope drift in degrees per second
+    stride=0.7    stride length in meters; stride=none shows the first-run calibration
+    fail=denied   motion permission refused; fail=none is a device with no sensors
+    date=2026-12-26   play the challenge for another date
   To test a voided attempt, switch tabs while the screen is black, come back, and hold.
-  window.blindstride exposes the course and scoring functions in debug mode only.
+  window.blindstride exposes the challenge and scoring functions in debug mode only.
+
+SENSOR LOG (check the sensors on a real walk)
+  Add ?log=1 on a phone. The game plays normally, asks for location too, and the reveal
+  lists steps, gyroscope drift, compass change and GPS distance. Compass and GPS are
+  sanity checks and never affect the score.
 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>Blindstride</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="A daily walking game. Memorize the course, then walk it on a black screen.">
+<meta name="description" content="A daily walking game. Walk a set distance and rotate your phone a set angle, on a black screen.">
 <meta name="theme-color" content="#000000">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="data:,">
@@ -42,7 +45,7 @@ DEBUG MODE (test the reveal and scoring indoors)
     --ink: #f4f2ea;
     --dim: #a19e93;
     --line: #33322d;
-    --paint: #f5c518;      /* road-marking yellow: actions, and the path you walked */
+    --paint: #f5c518;      /* road-marking yellow: actions, and what you did */
     --warn: #ff8a5c;
     color-scheme: dark;
   }
@@ -94,6 +97,16 @@ DEBUG MODE (test the reveal and scoring indoors)
   .result { display: grid; gap: 8px; }
   .share-text { user-select: all; -webkit-user-select: all; }
 
+  h2 { font-size: 20px; font-weight: 800; margin-top: 12px; }
+  .stride { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .stride button { min-height: 44px; padding: 0 14px; }
+  form { display: grid; gap: 12px; }
+  label { display: grid; gap: 6px; color: var(--dim); }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  input { font: inherit; font-size: 22px; width: 100%; min-height: 56px; padding: 0 14px; color: var(--ink); background: transparent; border: 2px solid var(--line); border-radius: 6px; }
+  input:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+  pre { font: 500 13px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; }
+
   /* The walk. Nothing may appear here: no text, no cursor, no selection, no long-press menu. */
   #walking {
     position: fixed; inset: 0; background: #000; cursor: none; touch-action: none;
@@ -104,7 +117,7 @@ DEBUG MODE (test the reveal and scoring indoors)
 </head>
 <body>
 
-<!-- HOME, and the practice course screen (same layout) -->
+<!-- HOME, and the practice challenge screen (same layout) -->
 <main class="screen" id="home" hidden>
   <header>
     <h1 id="home-title" tabindex="-1"></h1>
@@ -114,10 +127,6 @@ DEBUG MODE (test the reveal and scoring indoors)
     </div>
   </header>
   <ol class="steps" id="steps"></ol>
-  <figure>
-    <svg id="shape" viewBox="0 0 340 190" role="img" aria-label="Shape of the course, not to scale"></svg>
-    <figcaption>Not to scale</figcaption>
-  </figure>
   <p id="home-streak" class="dim"></p>
   <div id="played" class="result" hidden>
     <p class="headline" id="played-error"></p>
@@ -125,32 +134,75 @@ DEBUG MODE (test the reveal and scoring indoors)
     <p class="dim">Come back tomorrow.</p>
   </div>
   <div class="actions">
+    <div class="stride">
+      <p class="dim" id="stride-status"></p>
+      <button type="button" id="calibrate-open"></button>
+    </div>
     <button type="button" class="main" id="start">START</button>
     <button type="button" id="practice">PRACTICE</button>
-    <button type="button" id="practice-new">New course</button>
+    <button type="button" id="practice-new">New challenge</button>
     <button type="button" id="practice-exit">Home</button>
+  </div>
+</main>
+
+<!-- STRIDE CALIBRATION: opens before the first walk, and from Home -->
+<main class="screen" id="calibrate" hidden>
+  <header><h1 id="calibrate-title" tabindex="-1">Your stride</h1></header>
+
+  <div class="result" id="cal-menu">
+    <p>Blindstride counts your steps, so it needs the length of one step.</p>
+    <h2>Walk 10m (best)</h2>
+    <p>Measure 10m (32ft 10in) and stand at one end. Hold the phone flat, tap the button, walk to the other end at your normal pace, then stop and tap Done.</p>
+    <p id="cal-error" class="warn" role="alert" hidden></p>
+    <button type="button" class="main" id="cal-walk">Start 10m walk</button>
+    <h2>Or estimate from your height</h2>
+    <form id="cal-height" novalidate>
+      <label id="cal-cm">Height in cm <input id="height-cm" type="number" inputmode="decimal" min="100" max="230"></label>
+      <div id="cal-ftin" class="pair">
+        <label>Feet <input id="height-ft" type="number" inputmode="numeric" min="3" max="7"></label>
+        <label>Inches <input id="height-in" type="number" inputmode="decimal" min="0" max="11.9"></label>
+      </div>
+      <p id="height-error" class="warn" role="alert" hidden></p>
+      <button type="submit">Use my height</button>
+    </form>
+  </div>
+
+  <div class="result" id="cal-walking" hidden>
+    <p class="safety">Walk 10m at your normal pace, stop, then tap Done.</p>
+    <p class="dim">Steps</p>
+    <p class="huge" id="cal-steps">0</p>
+  </div>
+
+  <div class="result" id="cal-done" hidden>
+    <p class="dim">Your stride</p>
+    <p class="huge" id="cal-stride"></p>
+    <p id="cal-detail" class="dim"></p>
+  </div>
+
+  <div class="actions">
+    <button type="button" class="main" id="cal-finish" hidden>Done</button>
+    <button type="button" class="main" id="cal-save" hidden>Save</button>
+    <button type="button" id="cal-redo" hidden>Walk it again</button>
+    <button type="button" id="cal-cancel">Cancel</button>
   </div>
 </main>
 
 <!-- READY -->
 <main class="screen" id="ready" hidden>
   <header><h1 id="ready-title" tabindex="-1"></h1></header>
-  <p class="safety">Pick open space. Watch for traffic and curbs. Eyes up — the screen goes black.</p>
-  <p>To finish, press and hold anywhere for half a second.</p>
-  <p id="no-wakelock" class="warn" hidden>This browser can’t keep the screen on. Set your phone’s auto-lock to 5 minutes or more first, because a sleeping screen voids the attempt.</p>
-  <div class="result" aria-live="polite">
-    <p class="dim" id="gps-label">GPS accuracy</p>
-    <p class="huge" id="gps-accuracy"></p>
-    <p id="gps-status"></p>
-  </div>
+  <p class="safety">Hold phone flat, top pointing where you’ll walk. Screen goes black. Walk straight, stop, rotate the phone flat like a compass needle, then press-and-hold to lock in. Stand still while rotating.</p>
+  <p>After START, stand still for one second with the phone pointing where you’ll walk.</p>
+  <p class="dim">Pick open, level space with nothing to trip on. Eyes up.</p>
+  <p id="no-wakelock" class="warn" hidden>This browser can’t keep the screen on. Set your phone’s auto-lock to 2 minutes or more first, because a sleeping screen voids the attempt.</p>
   <div class="actions">
-    <button type="button" class="main" id="begin" disabled>Begin walking</button>
-    <button type="button" class="main" id="gps-retry" hidden>Try again</button>
+    <p id="motion-status" role="status"></p>
+    <button type="button" class="main" id="begin" disabled>START</button>
+    <button type="button" class="main" id="motion-retry" hidden>Try again</button>
     <button type="button" id="ready-cancel">Cancel</button>
   </div>
 </main>
 
-<!-- WALKING: intentionally empty -->
+<!-- THE WALK: intentionally empty -->
 <div id="walking" hidden></div>
 
 <!-- REVEAL -->
@@ -158,20 +210,22 @@ DEBUG MODE (test the reveal and scoring indoors)
   <header><h1 id="reveal-title" tabindex="-1"></h1></header>
   <div class="result">
     <p id="reveal-flag" class="warn"></p>
-    <p class="huge" id="reveal-error"></p>
-    <p class="points" id="reveal-points"></p>
-    <p id="reveal-note" class="dim"></p>
+    <p class="headline" id="reveal-error"></p>
+    <p class="huge" id="reveal-points"></p>
+    <p id="reveal-breakdown"></p>
+    <p id="reveal-note" class="warn"></p>
   </div>
   <figure id="reveal-figure">
-    <svg id="reveal-map" viewBox="0 0 340 300" role="img" aria-label="The course compared with the path you walked"></svg>
-    <figcaption><span class="key">Course</span><span class="key you">You</span></figcaption>
+    <svg id="reveal-map" viewBox="0 0 340 236" role="img"></svg>
+    <figcaption><span class="key">Target</span><span class="key you">You</span></figcaption>
   </figure>
   <p id="reveal-streak" class="dim"></p>
+  <pre id="reveal-log" class="dim" hidden></pre>
   <div class="actions">
     <button type="button" class="main" id="retry">Try again</button>
     <button type="button" class="main" id="share">SHARE</button>
     <p id="share-status" role="status" hidden></p>
-    <button type="button" id="again">New practice course</button>
+    <button type="button" id="again">New practice challenge</button>
     <button type="button" id="reveal-home">Home</button>
   </div>
 </main>
@@ -182,20 +236,29 @@ DEBUG MODE (test the reveal and scoring indoors)
 
 /* ------------------------------------------------------------------ constants */
 
-const EARTH_RADIUS = 6371008.8;       // mean radius, meters
-const READY_ACCURACY = 10;            // meters needed before Begin is enabled
-const POOR_ACCURACY = 15;             // median accuracy above this is not scored
-const MAX_SPEED = 3;                  // m/s; faster than this is a GPS jump, not a walk
-const MIN_SEGMENT = 0.9;              // seconds; shortest stretch of track used to measure speed
-const START_WINDOW = 3000;            // ms of fixes averaged into the start point
-const STOP_WINDOW = 2000;             // ms of fixes averaged into the stop point
-const HEADING_DISTANCE = 10;          // meters along the track used to find leg 1's direction
-const STALE_FIX = 10000;              // ms; an older last fix can't tell us where you stopped
-const HOLD_MS = 500;
+const HOLD_MS = 500;                  // press-and-hold needed to lock in
 const FEET = 3.28084;
+const CALIBRATION_METERS = 10;
+const HEIGHT_TO_STRIDE = 0.415;       // usual estimate of one step's length from height
+
+const BASELINE_MS = 1000;             // standing still after START
+const GRAVITY_MS = 500;               // smoothing time used to find which way is down
+const TYPICAL_DRIFT = 0.3;            // deg/s; how much gyroscope drift is plausible
+const MAX_SENSOR_GAP = 1000;          // ms without readings before a walk can't be measured
+
+const STEP_SMOOTH_MS = 75;            // half-width of the smoothing window
+const STEP_LEVEL_MS = 500;            // half-width of the window that removes gravity
+const STEP_THRESHOLD = 0.45;          // m/s² above average; weaker bumps are hand movement
+const STEP_RELATIVE = 0.4;            // a step is at least this share of the typical step
+const STEP_REFRACTORY = 300;          // ms; nobody walks faster than this
+const STEP_MAX_GAP = 1400;            // ms; a longer gap ends a run of steps
+const STEP_MIN_RUN = 3;               // fewer bumps in a row than this is not walking
+const STEP_MAX_TURN = 12;             // degrees within 600 ms; more means the phone is being rotated
+const TAP_MS = 400;                   // ms after START, while the tap still shakes the phone
 
 const params = new URLSearchParams(location.search);
 const DEBUG = params.get('debug') === '1';
+const LOG = !DEBUG && params.get('log') === '1';
 const $ = id => document.getElementById(id);
 const rad = degrees => degrees * Math.PI / 180;
 
@@ -209,10 +272,10 @@ function todayKey() {
 }
 // Counting in UTC keeps daylight-saving changes from adding or losing a day.
 const dayIndex = key => Math.round(Date.parse(key + 'T00:00:00Z') / 86400000);
-const weekdayOf = key => new Date(key + 'T00:00:00Z').getUTCDay();   // 0 = Sunday
-const courseNumber = key => dayIndex(key) - dayIndex('2026-12-25') + 1;
+const isWeekend = key => [0, 6].includes(new Date(key + 'T00:00:00Z').getUTCDay());
+const courseNumber = key => dayIndex(key) - dayIndex('2026-12-25') + 1;   // 2026-12-25 is #1
 
-/* ------------------------------------------------------------------ course generation */
+/* ------------------------------------------------------------------ challenge generation */
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -224,188 +287,206 @@ function mulberry32(seed) {
   };
 }
 
-// Shortest and longest leg by weekday. Monday is shortest and Friday longest.
-const LEG_RANGE = {
-  1: [20, 40], 2: [23, 44], 3: [26, 48], 4: [29, 52], 5: [32, 56],
-  6: [20, 60], 0: [20, 60]
-};
-
-function generateCourse(baseSeed, weekday) {
-  const legCount = weekday === 0 || weekday === 6 ? 3 : 2;
-  const [min, max] = LEG_RANGE[weekday];
-
-  for (let tries = 0; ; tries++) {
-    // If a course breaks a rule, move to the next seed. The step is 100000000 and not 1,
-    // because YYYYMMDD + 1 is tomorrow's seed and would repeat a course on both days.
-    const random = mulberry32(baseSeed + tries * 100000000);
-    // Draw whole numbers until one isn't a multiple of `avoid`.
-    const pick = (lo, hi, avoid) => {
-      let n;
-      do n = lo + Math.floor(random() * (hi - lo + 1)); while (n % avoid === 0);
-      return n;
-    };
-
-    const legs = [], turns = [];
-    for (let i = 0; i < legCount; i++) {
-      if (i) turns.push({ side: random() < 0.5 ? 'left' : 'right', angle: pick(40, 160, 45) });
-      legs.push(pick(min, max, 5));
-    }
-    const course = { legs, turns };
-    const total = legs.reduce((a, b) => a + b, 0);
-    const end = coursePoints(course).at(-1);
-    if (total >= 50 && total <= 100 && Math.hypot(end.x, end.y) >= 15) return course;
-  }
-}
-
-const dailyCourse = key => generateCourse(Number(key.replaceAll('-', '')), weekdayOf(key));
-// Practice follows the same rules as today's course.
-const practiceCourse = () => generateCourse(Math.floor(Math.random() * 4294967296), weekdayOf(todayKey()));
-
-/* ------------------------------------------------------------------ geometry
-
-   Two flat coordinate systems, both in meters with the start at (0, 0):
-
-   COURSE FRAME  y = straight ahead along leg 1, x = to the walker's right.
-                 The course is relative, so this is all the course itself knows.
-   GROUND FRAME  x = east, y = north.
-
-   Headings are measured clockwise from the y axis, like a compass. Something at
-   heading h and distance d is therefore at x = d sin(h), y = d cos(h).            */
-
-// Corners of the course in the course frame, from the start to the endpoint.
-function coursePoints(course) {
-  const points = [{ x: 0, y: 0 }];
-  let heading = 0;
-  course.legs.forEach((leg, i) => {
-    if (i) {
-      const turn = course.turns[i - 1];
-      heading += rad(turn.side === 'right' ? turn.angle : -turn.angle);   // clockwise = right
-    }
-    const from = points.at(-1);
-    points.push({ x: from.x + leg * Math.sin(heading), y: from.y + leg * Math.cos(heading) });
-  });
-  return points;
-}
-
-// Tangent plane: over a few hundred meters the Earth is flat enough to treat as a plane
-// touching it at `origin`. One radian of latitude is EARTH_RADIUS meters north. A radian
-// of longitude shrinks by cos(latitude), because meridians converge toward the poles.
-function toMeters(origin, fix) {
-  let dLng = fix.lng - origin.lng;
-  if (dLng > 180) dLng -= 360;
-  if (dLng < -180) dLng += 360;         // walking across the date line
+// A challenge is { distance: meters, side: 'left' | 'right', angle: degrees }.
+function generateChallenge(seed, weekend) {
+  const random = mulberry32(seed);
+  // Draw whole numbers until one isn't a multiple of `avoid`.
+  const pick = (lo, hi, avoid) => {
+    let n;
+    do n = lo + Math.floor(random() * (hi - lo + 1)); while (n % avoid === 0);
+    return n;
+  };
   return {
-    x: rad(dLng) * Math.cos(rad(origin.lat)) * EARTH_RADIUS,
-    y: rad(fix.lat - origin.lat) * EARTH_RADIUS
+    distance: pick(50, weekend ? 150 : 120, 10) / 10,   // drawn in tenths, so never a whole meter
+    side: random() < 0.5 ? 'left' : 'right',
+    angle: pick(35, weekend ? 175 : 170, 45)
   };
 }
 
-const distance = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
-// atan2(east, north), not the usual atan2(y, x), gives a clockwise-from-north bearing.
-const bearing = (from, to) => Math.atan2(to.x - from.x, to.y - from.y);
+const dailyChallenge = key => generateChallenge(Number(key.replaceAll('-', '')), isWeekend(key));
+// Practice follows the same rules as today's challenge.
+const practiceChallenge = () => generateChallenge(Math.floor(Math.random() * 4294967296), isWeekend(todayKey()));
 
-// Course frame to ground frame: turn the course clockwise until leg 1 points along `heading`.
-// Check: straight ahead (0, 1) becomes (sin h, cos h), which is heading h.
-const toGround = (p, h) => ({
-  x: p.x * Math.cos(h) + p.y * Math.sin(h),
-  y: -p.x * Math.sin(h) + p.y * Math.cos(h)
-});
-// The same rotation backwards, used to draw the walk with leg 1 pointing up.
-const toCourse = (p, h) => toGround(p, -h);
+/* ------------------------------------------------------------------ sensor math
 
-const average = points => ({
-  x: points.reduce((sum, p) => sum + p.x, 0) / points.length,
-  y: points.reduce((sum, p) => sum + p.y, 0) / points.length
-});
+   A reading is { t, a: [x, y, z], g: [x, y, z] }:
+     t  milliseconds, on the same clock as performance.now()
+     a  acceleration including gravity, in m/s²
+     g  rotation rate around each axis, in degrees per second
 
+   The axes are fixed to the phone: x = right edge, y = top edge, z = out of the screen.
+   They don't change when the page switches between portrait and landscape.
+   In devicemotion events rotationRate.alpha is x, beta is y and gamma is z. (That is NOT the
+   same as deviceorientation, where alpha is the turn around z.)                         */
+
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const mean = values => values.reduce((sum, v) => sum + v, 0) / values.length;
 function median(values) {
   const s = [...values].sort((a, b) => a - b), mid = s.length >> 1;
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
-/* ------------------------------------------------------------------ scoring */
+/* YAW: how far the phone has turned around the vertical axis. Right (clockwise seen from
+   above) is positive.
 
-const pointsFor = error => Math.round(1000 * Math.exp(-error / 8));
+   1. Which way is up? At rest, `a` lies along the vertical, and that stays true on average
+      while walking, so a smoothed `a` gives the vertical axis in the phone's own frame.
+      Android reports it pointing up and iPhone pointing down. The screen faces up at START,
+      so whichever sign gives a positive z is up.
+   2. The turn rate around that axis is the projection g · up. Using the projection instead of
+      just g.z keeps the angle right when the phone is tilted: at 30° of tilt, g.z alone would
+      miss 13% of the turn.
+   3. Rotation rates follow the right-hand rule: with the thumb along `up`, the fingers curl
+      counterclockwise, a left turn. Negating makes right positive.
+   4. Adding up rate × time gives the angle.
 
-// True if the track moves faster than anyone walks. Fixes can arrive in bursts a few
-// milliseconds apart, where normal jitter looks like huge speed, so each segment
-// covers at least MIN_SEGMENT.
-function hasSpeedJump(fixes, meters) {
-  const seconds = (a, b) => (a.timestamp > 0 && b.timestamp > 0 ? b.timestamp - a.timestamp : b.at - a.at) / 1000;
-  let from = 0;
-  for (let i = 1; i < fixes.length; i++) {
-    const dt = seconds(fixes[from], fixes[i]);
-    if (dt < MIN_SEGMENT) continue;
-    if (distance(meters[from], meters[i]) / dt > MAX_SPEED) return true;
-    from = i;
+   DRIFT: a gyroscope can report a small rotation while perfectly still. The second of standing
+   still after START measures it: whatever the average rate is, it should have been zero.
+   But a hand is never perfectly still, and a 1° sway in that second would look like 1°/s of
+   drift, which is 15° over a 15-second walk. So the average is trusted in proportion to how
+   steady the phone was: nearly fully when it barely moved, hardly at all when it wobbled.
+   (Phones already correct most drift themselves, so ignoring it is the safe default.)
+
+   Zero is the average direction during that same second.                                  */
+function measureYaw(readings, beginAt) {
+  let still = readings.filter(r => r.t <= beginAt + BASELINE_MS);
+  if (!still.length) still = readings.slice(0, 1);
+
+  let gravity = [0, 1, 2].map(axis => mean(still.map(r => r.a[axis])));
+  const sign = gravity[2] >= 0 ? 1 : -1;
+  const rates = readings.map((r, i) => {
+    const k = i ? 1 - Math.exp(-(r.t - readings[i - 1].t) / GRAVITY_MS) : 0;   // low-pass filter
+    gravity = gravity.map((v, axis) => v + (r.a[axis] - v) * k);
+    return -sign * dot(r.g, gravity) / (Math.hypot(...gravity) || 1);
+  });
+
+  const stillRates = rates.slice(0, still.length);
+  const average = mean(stillRates);
+  const wobble = mean(stillRates.map(v => (v - average) ** 2));       // variance
+  const uncertainty = wobble / 3;       // hand sway is slow: one second holds about 3 independent samples
+  const drift = average * TYPICAL_DRIFT ** 2 / (TYPICAL_DRIFT ** 2 + uncertainty);
+
+  const yaw = [0];
+  for (let i = 1; i < readings.length; i++) {
+    // Readings stop while the page is hidden. The rate during such a gap is unknown, so skip it.
+    const ms = readings[i].t - readings[i - 1].t, seconds = ms > MAX_SENSOR_GAP ? 0 : ms / 1000;
+    yaw.push(yaw[i - 1] + ((rates[i] + rates[i - 1]) / 2 - drift) * seconds);   // trapezoid rule
   }
-  return false;
+  const zero = mean(yaw.slice(0, still.length));
+  return { yaw: yaw.map(v => v - zero), drift };
 }
 
-/* Turns a recorded walk into a result.
-   fixes:  [{lat, lng, accuracy, timestamp, at}] during the walk. `at` is when the page
-           received the fix, on the same clock as beginAt and stopAt. `timestamp` comes from
-           the GPS and can be offset from that clock, so it is only used for speed.
-   before: the last fix from the Ready screen, used if the walk has no early fix.        */
-function evaluate({ course, fixes, before, beginAt, stopAt, voided }) {
-  const all = fixes.length ? fixes : before ? [before] : [];
-  const corners = coursePoints(course);
-  if (!all.length || stopAt - all.at(-1).at > STALE_FIX) {
-    return { status: 'poor', voided, reason: 'GPS stopped updating before you finished.', corners, path: [] };
+// Average of `values` within ±half milliseconds of each reading.
+function smooth(readings, values, half) {
+  const out = [];
+  let from = 0, to = 0, sum = 0;
+  for (const { t } of readings) {
+    while (to < readings.length && readings[to].t <= t + half) sum += values[to++];
+    while (readings[from].t < t - half) sum -= values[from++];
+    out.push(sum / (to - from));
   }
+  return out;
+}
 
-  const origin = all[0];
-  const meters = all.map(f => toMeters(origin, f));
+/* STEPS: each step pushes the body up and lets it drop, so the size of the acceleration rises
+   and falls once per step.
 
-  // Start = average of the first 3 seconds. Stop = average of the last 2 seconds.
-  const early = meters.filter((_, i) => all[i].at - beginAt <= START_WINDOW);
-  const late = meters.filter((_, i) => stopAt - all[i].at <= STOP_WINDOW);
-  const start = early.length ? average(early) : before ? toMeters(origin, before) : meters[0];
-  const stop = late.length ? average(late) : meters.at(-1);
+   1. Use the magnitude |a|. Tilting or rotating the phone moves gravity between the axes but
+      doesn't change its size, so most hand movement disappears here.
+   2. Subtract the average of the surrounding second (gravity), and smooth out heel-strike buzz.
+   3. Take one peak for each rise above zero. It must pass a fixed threshold, and also a share
+      of the typical peak. Of two peaks closer than 300 ms, only the higher one counts.
+   4. Drop peaks while the phone is being rotated. Walking sways the phone back and forth, but
+      the net turn over 600 ms stays small.
+   5. Keep only runs of at least three evenly paced peaks. A single jolt is a hand, not a walk.
 
-  // Heading of leg 1: walk along the track from the start point, adding up distance, and
-  // take the bearing to whichever fix is nearest 10 m along.
-  const later = meters.filter((_, i) => all[i].at - beginAt > START_WINDOW);
-  let walked = 0, previous = start, marker = null, nearest = Infinity;
-  for (const p of later) {
-    walked += distance(previous, p);
-    previous = p;
-    if (Math.abs(walked - HEADING_DISTANCE) < nearest) {
-      nearest = Math.abs(walked - HEADING_DISTANCE);
-      marker = p;
+   `until` leaves out the tap or press that ends the walk. Returns the time of each step.   */
+function detectSteps(readings, yaw, beginAt, until) {
+  if (!readings.length) return [];
+  const size = readings.map(r => Math.hypot(...r.a));
+  const level = smooth(readings, size, STEP_LEVEL_MS);
+  const bounce = smooth(readings, size.map((v, i) => v - level[i]), STEP_SMOOTH_MS);
+
+  let peaks = [], top = -1;
+  for (let i = 0; i <= bounce.length; i++) {
+    if (i < bounce.length && bounce[i] > 0) {
+      if (top < 0 || bounce[i] > bounce[top]) top = i;
+    } else if (top >= 0) {
+      const { t } = readings[top];
+      if (bounce[top] >= STEP_THRESHOLD && t >= beginAt + TAP_MS && t < until) peaks.push(top);
+      top = -1;
     }
   }
-  // Under 10 m walked, use the bearing from start to stop. Under half a meter there is no
-  // direction at all, so the error is simply how far the endpoint is from the start.
-  if (walked < HEADING_DISTANCE || distance(start, marker) < 0.5) marker = stop;
-  const hasHeading = distance(start, marker) >= 0.5;
-  const heading = hasHeading ? bearing(start, marker) : 0;
 
-  const offset = toGround(corners.at(-1), heading);
-  const target = { x: start.x + offset.x, y: start.y + offset.y };
-  const error = hasHeading ? distance(stop, target) : Math.hypot(offset.x, offset.y);
+  let before = 0, after = 0;
+  peaks = peaks.filter(i => {
+    const { t } = readings[i];
+    while (readings[before].t < t - 300) before++;
+    while (after < readings.length - 1 && readings[after].t < t + 300) after++;
+    return Math.abs(yaw[after] - yaw[before]) <= STEP_MAX_TURN;
+  });
+  if (!peaks.length) return [];
 
-  const medianAccuracy = median(all.map(f => f.accuracy));
-  let status = voided ? 'voided' : 'scored', reason = '';
-  if (medianAccuracy > POOR_ACCURACY) {
-    status = 'poor';
-    reason = `Typical accuracy on this walk was ${Math.round(medianAccuracy)}m. It needs to be ${POOR_ACCURACY}m or better.`;
-  } else if (hasSpeedJump(all, meters)) {
-    status = 'poor';
-    reason = 'Your GPS position jumped faster than walking speed.';
+  const typical = median(peaks.map(i => bounce[i]));
+  const kept = [];
+  for (const i of peaks) {
+    if (bounce[i] < typical * STEP_RELATIVE) continue;
+    if (kept.length && readings[i].t - readings[kept.at(-1)].t < STEP_REFRACTORY) {
+      if (bounce[i] > bounce[kept.at(-1)]) kept[kept.length - 1] = i;
+    } else kept.push(i);
   }
 
-  // The walked path for the diagram: start point, fixes in between, stop point.
-  const middle = meters.filter((_, i) => all[i].at - beginAt > START_WINDOW && stopAt - all[i].at > STOP_WINDOW);
-  const path = [start, ...middle, stop].map(p => toCourse({ x: p.x - start.x, y: p.y - start.y }, heading));
+  const runs = [];
+  for (const i of kept) {
+    const { t } = readings[i];
+    if (runs.length && t - runs.at(-1).at(-1) <= STEP_MAX_GAP) runs.at(-1).push(t);
+    else runs.push([t]);
+  }
+  return runs.filter(run => run.length >= STEP_MIN_RUN).flat();
+}
 
-  return { status, voided, reason, error, points: status === 'scored' ? pointsFor(error) : 0, corners, path };
+/* ------------------------------------------------------------------ scoring */
+
+const distancePoints = error => 500 * Math.exp(-error / 1.5);   // error in meters
+const anglePoints = error => 500 * Math.exp(-error / 12);       // error in degrees
+
+/* Turns a recorded walk into a result. `pressAt` is when the final press began and `stopAt`
+   when it locked in. Steps count until the press, and rotation until the lock-in.        */
+function evaluate({ challenge, readings, beginAt, pressAt, stopAt, stride, voided }) {
+  const used = readings.filter(r => r.t >= beginAt && r.t <= stopAt);
+  const times = [beginAt, ...used.map(r => r.t), stopAt];
+  const gap = times.some((t, i) => i && t - times[i - 1] > MAX_SENSOR_GAP);
+  // A voided walk always has a gap, because hidden pages get no readings. It still gets a reveal.
+  if (!used.length || (gap && !voided)) return { status: 'failed', challenge };
+
+  const { yaw, drift } = measureYaw(used, beginAt);
+  const steps = detectSteps(used, yaw, beginAt, pressAt).length;
+  const walked = steps * stride;
+  // Rotation in the direction asked for. Turning the wrong way makes it negative, so the error
+  // below becomes target + actual without a special case.
+  const rotated = yaw.at(-1) * (challenge.side === 'right' ? 1 : -1);
+
+  const distanceError = walked - challenge.distance;    // minus = short
+  const angleError = rotated - challenge.angle;         // minus = under
+  const fromDistance = distancePoints(Math.abs(distanceError));
+  const total = Math.round(fromDistance + anglePoints(Math.abs(angleError)));
+  return {
+    status: voided ? 'voided' : 'scored', challenge, steps, stride, walked, rotated, drift,
+    distanceError, angleError, wrongWay: rotated < -5,  // a few degrees is just not turning
+    points: voided ? 0 : total,
+    // The second part is what's left of the total, so the two shown always add up to it.
+    parts: [Math.round(fromDistance), total - Math.round(fromDistance)]
+  };
 }
 
 /* ------------------------------------------------------------------ storage
 
-   blindstride.game  = { last: {date, status, error, points}, streak: {count, date}, history: [{date, error, points}] }
-   blindstride.units = "m" | "ft"                                                        */
+   blindstride.game   = { last: {format: 2, date, status, distanceError, angleError, wrongWay, points},
+                          streak: {count, date},
+                          history: [{format: 2, date, distanceError, angleError, wrongWay, points, compass, gps}] }
+                        Entries without `format` are from the first version of the game.
+   blindstride.stride = { meters, source: "walk" | "height" }
+   blindstride.units  = "m" | "ft"                                                       */
 
 const emptyGame = () => ({ last: null, streak: { count: 0, date: null }, history: [] });
 let game = emptyGame();
@@ -421,88 +502,112 @@ function loadGame() {
   } catch { /* unreadable data: keep what we have */ }
 }
 
+const playedOn = key => game.last?.format === 2 && game.last.date === key ? game.last : null;
+
 // A streak is alive if its last scored day is today or yesterday.
 function streakOn(key) {
   const { count, date } = game.streak;
   return date && dayIndex(key) - dayIndex(date) <= 1 ? count : 0;
 }
 
-function recordDaily(key, result) {
+function recordDaily(key, result, checks) {
   loadGame();                           // another tab may have finished first
-  if (result.status === 'poor' || game.last?.date === key) return;
-  const { status, error, points } = result;
-  game.last = { date: key, status, error, points };
+  if (result.status === 'failed' || playedOn(key)) return;
+  const { status, distanceError, angleError, wrongWay, points } = result;
+  const entry = { format: 2, date: key, distanceError, angleError, wrongWay, points };
+  game.last = { ...entry, status };
   if (status === 'scored') {
-    game.streak = { count: streakOn(key) + 1, date: key };
-    game.history.push({ date: key, error, points });
+    // The day may already count if the first version of the game was played earlier today.
+    game.streak = { count: streakOn(key) + (game.streak.date === key ? 0 : 1), date: key };
+    game.history.push({ ...entry, ...checks });
   }
   if (!DEBUG) writeStore('blindstride.game', JSON.stringify(game));
 }
 
 let units = readStore('blindstride.units') === 'ft' ? 'ft' : 'm';
 
-/* ------------------------------------------------------------------ drawing */
+const plausibleStride = meters => meters >= 0.35 && meters <= 1.3;
+let stride = null;
+function loadStride() {
+  if (DEBUG) {
+    if (params.get('stride') !== 'none') stride = { meters: setting('stride', 0.7), source: 'walk' };
+    return;
+  }
+  try {
+    const saved = JSON.parse(readStore('blindstride.stride'));
+    if (plausibleStride(saved?.meters)) stride = saved;
+  } catch { /* unreadable: calibrate again */ }
+}
+function saveStride(value) {
+  stride = value;
+  if (!DEBUG) writeStore('blindstride.stride', JSON.stringify(value));
+}
 
-const formatError = error => `${error.toFixed(1)}m off`;
-const formatLeg = meters => units === 'ft' ? `${Math.round(meters * FEET)}ft` : `${meters}m`;
+/* ------------------------------------------------------------------ wording */
+
+const formatLength = (meters, digits = 1) => units === 'ft' ? `${(meters * FEET).toFixed(digits)}ft` : `${meters.toFixed(digits)}m`;
 const formatStreak = n => `Streak: ${n} ${n === 1 ? 'day' : 'days'}`;
 
-function courseSteps(course) {
-  const steps = [];
-  course.legs.forEach((leg, i) => {
-    if (i) steps.push(`Turn ${course.turns[i - 1].side} ${course.turns[i - 1].angle}°`);
-    steps.push(`Walk ${formatLeg(leg)}`);
-  });
-  return [...steps, 'Stop'];
+// "0.4m short · 6° over". Errors are always in meters, so shared results compare.
+function formatErrors({ distanceError, angleError, wrongWay }) {
+  const meters = Math.abs(distanceError).toFixed(1), degrees = Math.round(Math.abs(angleError));
+  return `${meters}m ${meters === '0.0' ? 'off' : distanceError < 0 ? 'short' : 'long'} · ` +
+    `${degrees}° ${wrongWay ? 'off, wrong way' : degrees === 0 ? 'off' : angleError < 0 ? 'under' : 'over'}`;
 }
 
-// Returns a function that maps meters to SVG units, fitting every point with one scale.
-function fitter(svg, points, pad) {
-  const { width, height } = svg.viewBox.baseVal;
-  const xs = points.map(p => p.x), ys = points.map(p => p.y);
-  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
-  const scale = Math.min((width - 2 * pad) / Math.max(maxX - minX, 1), (height - 2 * pad) / Math.max(maxY - minY, 1));
-  return p => ({                        // SVG y grows downward, so y is flipped
-    x: width / 2 + (p.x - (minX + maxX) / 2) * scale,
-    y: height / 2 - (p.y - (minY + maxY) / 2) * scale
-  });
-}
+const challengeSteps = c => [`Walk ${formatLength(c.distance)}`, `Rotate ${c.side} ${c.angle}°`];
 
-const svgLine = (points, color, width, extra = '') =>
-  `<polyline points="${points.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linejoin="round" stroke-linecap="round" ${extra}/>`;
-const svgDot = (p, r, fill, stroke) =>
-  `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="4"/>`;
+/* ------------------------------------------------------------------ drawing */
 
-function drawShape(course) {
-  // Real angles, but leg lengths pulled halfway to their average: a shape, not a map.
-  const mean = course.legs.reduce((a, b) => a + b, 0) / course.legs.length;
-  let corners = coursePoints({ legs: course.legs.map(l => (l + mean) / 2), turns: course.turns });
-  // If that would put the endpoint on top of the start, use the real lengths.
-  if (Math.hypot(corners.at(-1).x, corners.at(-1).y) < 15) corners = coursePoints(course);
-  const p = corners.map(fitter($('shape'), corners, 16));
-  $('shape').innerHTML = svgLine(p, 'var(--ink)', 6) + svgDot(p[0], 8, 'var(--ink)', 'var(--ink)') + svgDot(p.at(-1), 9, 'var(--bg)', 'var(--ink)');
-}
+const svgPath = (d, color, width, extra = '') =>
+  `<path d="${d}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" ${extra}/>`;
+const svgText = (x, y, text, color, anchor = 'middle') =>
+  `<text x="${x}" y="${y}" fill="${color}" text-anchor="${anchor}" font-size="15" font-weight="700">${text}</text>`;
 
-function drawReveal({ corners, path }) {
-  const fit = fitter($('reveal-map'), [...corners, ...path], 20);
-  const course = corners.map(fit), walk = path.map(fit);
-  $('reveal-map').innerHTML =
-    svgLine(course, 'var(--ink)', 5) +
-    (walk.length ? svgLine([walk.at(-1), course.at(-1)], 'var(--dim)', 2, 'stroke-dasharray="2 7"') + svgLine(walk, 'var(--paint)', 5) : '') +
-    svgDot(course[0], 7, 'var(--ink)', 'var(--ink)') +
-    svgDot(course.at(-1), 9, 'var(--bg)', 'var(--ink)') +
-    (walk.length ? svgDot(walk.at(-1), 7, 'var(--paint)', 'var(--paint)') : '');
+// Left: the walk, from the bottom up. Right: the rotation, where straight up is the direction walked.
+function drawReveal({ challenge, walked, rotated }) {
+  const ink = 'var(--ink)', paint = 'var(--paint)', dim = 'var(--line)';
+
+  const lineX = 76, bottom = 212, top = 24;
+  const y = meters => bottom - (bottom - top) * meters / Math.max(challenge.distance, walked);
+  const targetY = y(challenge.distance), youY = y(walked);
+  const line =
+    svgPath(`M${lineX} ${bottom}V${top}`, dim, 4) +
+    svgPath(`M${lineX} ${bottom}V${youY.toFixed(1)}`, paint, 5) +
+    svgPath(`M${lineX - 13} ${targetY.toFixed(1)}h26`, ink, 5) +
+    `<circle cx="${lineX}" cy="${youY.toFixed(1)}" r="7" fill="${paint}"/>` +
+    svgText(lineX - 20, targetY + 5, formatLength(challenge.distance), ink, 'end') +
+    svgText(lineX + 18, youY + 5, formatLength(walked), paint, 'start');
+
+  // Angles run clockwise from straight up, so a point at angle h is (sin h, -cos h) from the center.
+  const cx = 244, cy = 104, side = challenge.side === 'right' ? 1 : -1;
+  const at = (degrees, r) => `${(cx + r * Math.sin(rad(degrees))).toFixed(1)} ${(cy - r * Math.cos(rad(degrees))).toFixed(1)}`;
+  const arc = (degrees, r) => {         // an arc can't draw a full circle, so stop just before one
+    const h = Math.max(-359, Math.min(359, degrees));
+    return `M${at(0, r)}A${r} ${r} 0 ${Math.abs(h) > 180 ? 1 : 0} ${h > 0 ? 1 : 0} ${at(h, r)}`;
+  };
+  const target = challenge.angle * side, you = rotated * side;
+  const dial =
+    svgPath(`M${cx} ${cy}L${at(0, 84)}`, dim, 4) +
+    svgPath(arc(target, 80), ink, 5) + svgPath(`M${cx} ${cy}L${at(target, 80)}`, ink, 5) +
+    svgPath(arc(you, 62), paint, 5) + svgPath(`M${cx} ${cy}L${at(you, 62)}`, paint, 5) +
+    svgText(cx - 8, 217, `${challenge.angle}° ${challenge.side}`, ink, 'end') +
+    svgText(cx + 8, 217, `${Math.round(Math.abs(rotated))}° ${you < 0 ? 'left' : 'right'}`, paint, 'start');
+
+  $('reveal-map').innerHTML = line + dial;
+  $('reveal-map').setAttribute('aria-label',
+    `Target ${formatLength(challenge.distance)} and ${challenge.angle}° ${challenge.side}. You walked ${formatLength(walked)} and rotated ${Math.round(Math.abs(rotated))}° ${you < 0 ? 'left' : 'right'}.`);
 }
 
 /* ------------------------------------------------------------------ screens */
 
 let screen = '';
-let round = null;      // what's on screen: { practice, date, course }
-let walk = null;       // the walk in progress: { fixes, before, beginAt, voided }
+let round = null;      // what's on screen: { practice, date, challenge }
+let walk = null;       // the walk in progress: { beginAt, voided }
 
 function show(name) {
   screen = name;
-  for (const id of ['home', 'ready', 'walking', 'reveal']) $(id).hidden = id !== name;
+  for (const id of ['home', 'calibrate', 'ready', 'walking', 'reveal']) $(id).hidden = id !== name;
   document.documentElement.classList.toggle('dark', name === 'walking');
   window.scrollTo(0, 0);
   if (name !== 'walking') $(`${name}-title`).focus({ preventScroll: true });
@@ -514,22 +619,26 @@ function setTitle(id) {
   $(id).classList.toggle('tag', round.practice);
 }
 
-function showCourse() {
-  const { practice, course, date } = round;
+function showChallenge() {
+  const { practice, challenge, date } = round;
+  stopMotion();
   loadGame();
-  const played = !practice && game.last?.date === date ? game.last : null;
+  const played = practice ? null : playedOn(date);
 
   setTitle('home-title');
-  $('steps').innerHTML = courseSteps(course).map(s => `<li>${s}</li>`).join('');
-  drawShape(course);
+  $('steps').innerHTML = challengeSteps(challenge).map(s => `<li>${s}</li>`).join('');
   document.querySelectorAll('[data-units]').forEach(b => b.setAttribute('aria-pressed', b.dataset.units === units));
 
   $('home-streak').textContent = practice ? 'Practice never changes your streak or score.' : formatStreak(streakOn(date));
   $('played').hidden = !played;
   if (played) {
-    $('played-error').textContent = formatError(played.error);
-    $('played-points').textContent = played.status === 'voided' ? 'Voided: screen woke during course' : `${played.points} points`;
+    $('played-error').textContent = formatErrors(played);
+    $('played-points').textContent = played.status === 'voided' ? 'Voided: you left the black screen' : `${played.points} points`;
   }
+  $('stride-status').textContent = stride
+    ? `Stride: ${formatLength(stride.meters, 2)}, ${stride.source === 'walk' ? 'measured' : 'estimated from height'}`
+    : 'Stride: not set';
+  $('calibrate-open').textContent = stride ? 'Recalibrate' : 'Calibrate';
   $('start').hidden = !!played;
   $('practice').hidden = practice;
   $('practice-new').hidden = $('practice-exit').hidden = !practice;
@@ -538,120 +647,267 @@ function showCourse() {
 
 function showHome() {
   const date = todayKey();
-  round = { practice: false, date, course: dailyCourse(date) };
-  showCourse();
+  round = { practice: false, date, challenge: dailyChallenge(date) };
+  showChallenge();
 }
 
 function showPractice() {
-  round = { practice: true, date: todayKey(), course: practiceCourse() };
-  showCourse();
+  round = { practice: true, date: todayKey(), challenge: practiceChallenge() };
+  showChallenge();
 }
 
-/* ------------------------------------------------------------------ GPS and the Ready screen */
+/* ------------------------------------------------------------------ motion sensors */
 
-let stopGps = () => {};
-let lastFix = null;
+let readings = [];                      // everything since the current recording began
+let gotReading = () => {};
+let compass = null;                     // { start, last, turned } in degrees, clockwise
+let gpsFixes = [], gpsWatch = null;
 
-function startGps(onFix, onError) {
-  if (DEBUG) return fakeGps(onFix);
-  const id = navigator.geolocation.watchPosition(p => onFix({
-    lat: p.coords.latitude, lng: p.coords.longitude,
-    accuracy: p.coords.accuracy, timestamp: p.timestamp, at: Date.now()
-  }), onError, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
-  return () => navigator.geolocation.clearWatch(id);
+const isNumber = Number.isFinite;       // false for null, which is what missing sensors report
+
+function onMotion(e) {
+  const a = e.accelerationIncludingGravity, g = e.rotationRate;
+  // A computer may send one empty event, and a phone without a gyroscope has no rotationRate.
+  if (!a || !g || ![a.x, a.y, a.z, g.alpha, g.beta, g.gamma].every(isNumber)) return;
+  gotReading();
+  if (screen === 'walking' || calibrating) {
+    readings.push({ t: e.timeStamp, a: [a.x, a.y, a.z], g: [g.alpha, g.beta, g.gamma] });
+  }
 }
 
-function showReady() {
-  stopGps();
-  lastFix = null;
+// Compass heading, which only iPhone provides. A sanity check for the sensor log, never used for the score.
+function onOrientation(e) {
+  const heading = e.webkitCompassHeading;
+  if (screen !== 'walking' || !isNumber(heading) || heading < 0) return;
+  if (!compass) compass = { last: heading, turned: 0 };
+  // The shortest way from the last heading, so crossing north (359° to 1°) counts as 2°.
+  compass.turned += ((heading - compass.last + 540) % 360) - 180;
+  compass.last = heading;
+}
+
+// Must be called directly from a tap, or the browser refuses to ask for permission.
+// Resolves to '' when readings are arriving, or to a message that says what is wrong.
+async function startMotion() {
+  stopMotion();
+  if (DEBUG) return { denied: motionDenied(), none: noSensors() }[params.get('fail')] || '';
+  if (!window.isSecureContext) return 'Motion sensors only work over HTTPS. Open this page from a secure address.';
+  if (!window.DeviceMotionEvent) return noSensors();
+
+  // Ask for both in the same tap. Only motion is needed to play; orientation is for the compass.
+  const ask = type => type?.requestPermission ? type.requestPermission().catch(() => 'denied') : 'granted';
+  const answers = [ask(window.DeviceMotionEvent), ask(window.DeviceOrientationEvent)];
+  if (await answers[0] !== 'granted') return motionDenied();
+
+  window.addEventListener('devicemotion', onMotion);
+  window.addEventListener('deviceorientation', onOrientation);
+  const working = await new Promise(resolve => {
+    gotReading = () => resolve(true);
+    setTimeout(resolve, 2500, false);
+  });
+  return working ? '' : noSensors();
+}
+
+function stopMotion() {
+  window.removeEventListener('devicemotion', onMotion);
+  window.removeEventListener('deviceorientation', onOrientation);
+}
+
+const isPhone = () => window.matchMedia('(pointer: coarse)').matches;
+const motionDenied = () => !isPhone() ? noSensors()
+  : 'Motion access is off, so Blindstride can’t measure your walk. On iPhone, close Safari completely, open this page again and choose Allow. On Android, open the site settings from the address bar and allow Motion sensors. Then try again.';
+const noSensors = () => isPhone()
+  ? 'No motion readings from this device. Blindstride needs a phone with a gyroscope. If this is one, allow Motion sensors for this site in your browser’s settings, then try again.'
+  : 'Blindstride needs a phone. This device has no motion sensors, so open this page on your phone to play.';
+
+// GPS is recorded only if location is already allowed, or with ?log=1. Asking every player for
+// their location would be a second prompt for something that never affects the score.
+async function startGps() {
+  gpsFixes = [];
+  if (DEBUG || !navigator.geolocation) return;
+  if (!LOG) {
+    try {
+      if ((await navigator.permissions.query({ name: 'geolocation' })).state !== 'granted') return;
+    } catch { return; }
+  }
+  if (gpsWatch !== null || (screen !== 'ready' && screen !== 'walking')) return;
+  gpsWatch = navigator.geolocation.watchPosition(({ coords }) => {
+    const fix = { lat: coords.latitude, lng: coords.longitude, accuracy: coords.accuracy };
+    if (screen === 'walking') gpsFixes.push(fix);
+    else gpsFixes = [fix];              // the latest fix before START is the starting point
+  }, () => {}, { enableHighAccuracy: true, maximumAge: 0 });
+}
+function stopGps() {
+  if (gpsWatch !== null) navigator.geolocation.clearWatch(gpsWatch);
+  gpsWatch = null;
+}
+
+// Straight-line meters between the first and last GPS fix. Over a few meters the Earth is flat:
+// a degree of latitude is 111195 m, and a degree of longitude shrinks by cos(latitude).
+function gpsDistance(fixes) {
+  if (fixes.length < 2) return null;
+  const a = fixes[0], b = fixes.at(-1);
+  return Math.hypot(b.lat - a.lat, (b.lng - a.lng) * Math.cos(rad(a.lat))) * 111195;
+}
+
+/* ------------------------------------------------------------------ stride calibration */
+
+let calibrating = null;                 // the 10m walk in progress: { beginAt, timer }
+let afterCalibration = null;            // where Save and Cancel lead
+let measured = null;
+
+function showCalibrate(done) {
+  afterCalibration = done;
+  calibrationView('menu');
+  $('cal-cm').hidden = units === 'ft';
+  $('cal-ftin').hidden = units !== 'ft';
+  show('calibrate');
+}
+
+function calibrationView(view, error = '') {
+  $('cal-menu').hidden = view !== 'menu';
+  $('cal-walking').hidden = $('cal-finish').hidden = view !== 'walking';
+  $('cal-done').hidden = $('cal-save').hidden = view !== 'done';
+  $('cal-redo').hidden = view !== 'done' || measured?.source !== 'walk';
+  $('cal-error').textContent = error;
+  $('cal-error').hidden = !error;
+  $('height-error').hidden = true;
+}
+
+function stopCalibrationWalk() {
+  clearInterval(calibrating?.timer);
+  calibrating = null;
+  allowSleep();
+}
+
+const countSteps = until => readings.length
+  ? detectSteps(readings, measureYaw(readings, calibrating.beginAt).yaw, calibrating.beginAt, until).length : 0;
+
+async function startCalibrationWalk() {
+  $('cal-walk').disabled = true;
+  const problem = await startMotion();
+  $('cal-walk').disabled = false;
+  if (screen !== 'calibrate') return screen === 'home' ? stopMotion() : undefined;   // cancelled while we were asking
+  if (problem) return calibrationView('menu', problem);
+  readings = [];
+  const beginAt = performance.now();
+  calibrating = { beginAt };
+  if (DEBUG) readings = simulateReadings({ beginAt, steps: Math.round(CALIBRATION_METERS / 0.7), turn: 0 }).readings;
+  calibrating.timer = setInterval(() => { $('cal-steps').textContent = countSteps(performance.now()); }, 300);
+  $('cal-steps').textContent = '0';
+  calibrationView('walking');
+  keepAwake();
+}
+
+function finishCalibrationWalk() {
+  // The tap on Done shakes the phone, so the last moment doesn't count.
+  const steps = countSteps(DEBUG ? Infinity : performance.now() - 250);
+  stopCalibrationWalk();
+  if (!plausibleStride(CALIBRATION_METERS / steps)) {
+    return calibrationView('menu', `Counted ${steps} ${steps === 1 ? 'step' : 'steps'}, which doesn’t fit a 10m walk. Hold the phone flat in front of you, walk normally and try again.`);
+  }
+  showMeasured({ meters: CALIBRATION_METERS / steps, source: 'walk' }, `10m in ${steps} steps.`);
+}
+
+function useHeight(e) {
+  e.preventDefault();
+  const height = units === 'ft'
+    ? (Number($('height-ft').value) * 12 + Number($('height-in').value)) * 0.0254
+    : Number($('height-cm').value) / 100;
+  if (!(height >= 1 && height <= 2.3)) {
+    $('height-error').textContent = units === 'ft' ? 'Enter a height between 3ft 4in and 7ft 6in.' : 'Enter a height between 100 and 230cm.';
+    $('height-error').hidden = false;
+    return;
+  }
+  showMeasured({ meters: HEIGHT_TO_STRIDE * height, source: 'height' }, 'Estimated from your height. A 10m walk is more accurate, and you can do one any time from the home screen.');
+}
+
+function showMeasured(value, detail) {
+  measured = value;
+  $('cal-stride').textContent = formatLength(value.meters, 2);
+  $('cal-detail').textContent = detail;
+  calibrationView('done');
+  window.scrollTo(0, 0);
+}
+
+/* ------------------------------------------------------------------ the Ready screen */
+
+// Called from a tap, so that the browser can show its permission prompt.
+async function showReady() {
   setTitle('ready-title');
   $('no-wakelock').hidden = 'wakeLock' in navigator;
-  $('gps-label').hidden = false;
-  $('gps-accuracy').textContent = '…';
-  $('gps-status').textContent = 'Allow location if asked. Waiting for GPS…';
-  $('gps-status').className = 'dim';
+  $('motion-status').className = 'dim';
+  $('motion-status').textContent = 'Checking motion sensors. Choose Allow if asked.';
   $('begin').hidden = false;
   $('begin').disabled = true;
-  $('gps-retry').hidden = true;
+  $('motion-retry').hidden = true;
   show('ready');
 
-  if (!DEBUG && !window.isSecureContext) return gpsFailed('Location only works over HTTPS or on localhost. Open this page from a secure address.');
-  if (!DEBUG && !navigator.geolocation) return gpsFailed('This browser has no location support. Try Safari or Chrome on your phone.');
-  stopGps = startGps(onFix, onGpsError);
-}
-
-function onFix(fix) {
-  lastFix = fix;
-  if (screen === 'walking') { walk.fixes.push(fix); return; }
-  if (screen !== 'ready') return;
-  const good = fix.accuracy <= READY_ACCURACY;
-  $('gps-accuracy').textContent = `±${Math.ceil(fix.accuracy)}m`;
-  $('gps-status').className = good ? '' : 'warn';
-  $('gps-status').textContent = good ? 'GPS is ready.'
-    : fix.accuracy > 500 ? 'Move outdoors / wait for GPS… If this doesn’t improve, turn on precise location for your browser in your phone’s settings.'
-    : 'Move outdoors / wait for GPS…';
-  $('begin').disabled = !good;
-}
-
-function onGpsError(error) {
-  if (screen !== 'ready') return;       // mid-walk there is no feedback; scoring handles gaps
-  if (error.code === 1) return gpsFailed('Location is blocked. Allow location for this site in your browser or phone settings, then try again.');
-  $('begin').disabled = true;           // temporary: the watch keeps running
-  $('gps-accuracy').textContent = '…';
-  $('gps-status').className = 'warn';
-  $('gps-status').textContent = 'Can’t find your location yet. Move outdoors / wait for GPS…';
-}
-
-function gpsFailed(message) {
-  stopGps();
-  $('gps-label').hidden = true;
-  $('gps-accuracy').textContent = '';
-  $('gps-status').className = 'warn';
-  $('gps-status').textContent = message;
-  $('begin').hidden = true;
-  $('gps-retry').hidden = false;
+  const asked = round;
+  const problem = await startMotion();
+  if (screen === 'home') stopMotion();
+  if (screen !== 'ready' || round !== asked) return;      // cancelled while we were asking
+  if (problem) {
+    $('motion-status').className = 'warn';
+    $('motion-status').textContent = problem;
+    $('begin').hidden = true;
+    $('motion-retry').hidden = false;
+    return;
+  }
+  if (!stride) return showCalibrate(() => stride ? showReady() : showChallenge());
+  $('motion-status').textContent = 'Motion sensors are ready.';
+  $('begin').disabled = false;
+  startGps();
 }
 
 /* ------------------------------------------------------------------ the walk */
 
 let wakeLock = null;
+const needsAwake = () => screen === 'walking' || !!calibrating;
 async function keepAwake() {
   try {
     const lock = await navigator.wakeLock?.request('screen');
-    if (screen === 'walking') wakeLock = lock;
+    if (needsAwake()) wakeLock = lock;
     else lock?.release();               // the walk ended while we were asking
   } catch { /* unsupported or low battery: the walk still works */ }
 }
+function allowSleep() {
+  wakeLock?.release().catch(() => {});
+  wakeLock = null;
+}
 
 function beginWalk() {
-  if (!lastFix || lastFix.accuracy > READY_ACCURACY) return;
-  walk = { fixes: [], before: lastFix, beginAt: Date.now(), voided: false };
+  readings = [];
+  compass = null;
+  walk = { beginAt: performance.now(), voided: false };
   show('walking');
   keepAwake();
   // Hides the browser's own bars where allowed (Android). iPhone Safari may keep its bars.
   document.documentElement.requestFullscreen?.({ navigationUI: 'hide' })?.catch(() => {});
 }
 
-function endWalk() {
-  let record = { ...walk, course: round.course, stopAt: Date.now() };
-  if (DEBUG) record = { ...record, ...simulateWalk(round.course) };
+function endWalk(pressAt) {
+  let record = { ...walk, challenge: round.challenge, readings, pressAt, stopAt: performance.now(), stride: stride.meters };
+  if (DEBUG) record = { ...record, ...simulateWalk(round.challenge) };
+  stopMotion();
   stopGps();
-  wakeLock?.release().catch(() => {});
-  wakeLock = null;
+  allowSleep();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 
   const result = evaluate(record);
-  if (!round.practice) recordDaily(round.date, result);
-  showReveal(result);
+  const checks = { compass: compass?.turned ?? null, gps: gpsDistance(gpsFixes) };
+  if (!round.practice) recordDaily(round.date, result, checks);
+  showReveal(result, checks);
 }
 
 // Press and hold anywhere for 500 ms. Lifting early cancels, so a tap does nothing.
+// Presses in the first second are ignored: the player is still standing at the start.
 let holdTimer = 0, holdPointer = null;
 const cancelHold = () => { clearTimeout(holdTimer); holdPointer = null; };
 $('walking').addEventListener('pointerdown', e => {
-  if (holdPointer !== null || e.button !== 0) return;
+  const pressAt = performance.now();
+  if (holdPointer !== null || e.button !== 0 || pressAt < walk.beginAt + BASELINE_MS) return;
   holdPointer = e.pointerId;
-  holdTimer = setTimeout(() => { cancelHold(); if (screen === 'walking') endWalk(); }, HOLD_MS);
+  holdTimer = setTimeout(() => { cancelHold(); if (screen === 'walking') endWalk(pressAt); }, HOLD_MS);
 });
 for (const type of ['pointerup', 'pointercancel']) {
   window.addEventListener(type, e => { if (e.pointerId === holdPointer) cancelHold(); });
@@ -661,9 +917,9 @@ $('walking').addEventListener('touchstart', e => e.preventDefault(), { passive: 
 $('walking').addEventListener('contextmenu', e => e.preventDefault());
 
 document.addEventListener('visibilitychange', () => {
-  if (screen === 'walking') {
-    if (document.hidden) { walk.voided = true; cancelHold(); }
-    else keepAwake();                   // the lock is lost whenever the page is hidden
+  if (needsAwake()) {
+    if (!document.hidden) keepAwake();  // the lock is lost whenever the page is hidden
+    else if (screen === 'walking') { walk.voided = true; cancelHold(); }
   } else if (!document.hidden && screen === 'home' && !round.practice) {
     showHome();                         // the day may have changed
   }
@@ -673,31 +929,47 @@ document.addEventListener('visibilitychange', () => {
 
 let shareText = '';
 
-function showReveal(result) {
-  const { status, voided, error, points } = result;
-  const scored = status === 'scored', poor = status === 'poor';
+function showReveal(result, checks) {
+  const { status, points, parts } = result;
+  const scored = status === 'scored', failed = status === 'failed';
   setTitle('reveal-title');
 
-  $('reveal-flag').textContent = poor ? 'GPS too poor — not scored' : voided ? 'Screen woke during course' : '';
-  $('reveal-flag').className = poor ? 'headline' : 'warn';
+  $('reveal-flag').textContent = failed ? 'Motion sensors stopped — not scored' : 'You left the black screen, so this attempt is void.';
+  $('reveal-flag').className = failed ? 'headline' : 'warn';
   $('reveal-flag').hidden = scored;
-  $('reveal-error').textContent = poor ? '' : formatError(error);
-  $('reveal-error').hidden = poor;
-  $('reveal-points').textContent = scored ? `${points} points` : 'Voided, no points';
-  $('reveal-points').hidden = poor;
-  $('reveal-note').textContent = !poor ? '' : result.reason + (round.practice ? '' : ' Today’s attempt is still yours.');
-  $('reveal-note').hidden = !poor;
+  $('reveal-error').textContent = failed ? '' : formatErrors(result);
+  $('reveal-error').hidden = $('reveal-figure').hidden = failed;
+  $('reveal-points').textContent = scored ? points : '';
+  $('reveal-breakdown').textContent = scored ? `points: ${parts[0]} for distance, ${parts[1]} for rotation` : '';
+  $('reveal-points').hidden = $('reveal-breakdown').hidden = !scored;
+  const note = failed ? `Your phone stopped sending motion readings during the walk.${round.practice ? '' : ' Today’s attempt is still yours.'}`
+    : scored && result.steps === 0 ? 'No steps detected — check calibration.' : '';
+  $('reveal-note').textContent = note;
+  $('reveal-note').hidden = !note;
 
   $('reveal-streak').textContent = round.practice ? 'Practice never changes your streak or score.' : formatStreak(streakOn(round.date));
 
-  shareText = `${round.practice ? 'Blindstride practice' : `Blindstride #${courseNumber(round.date)}`} 🧭 ${scored ? `${formatError(error)} · ${points} pts` : ''}`;
+  $('reveal-log').hidden = failed || !(LOG || DEBUG);
+  if (!failed) {
+    const right = result.rotated * (round.challenge.side === 'right' ? 1 : -1);
+    const signed = degrees => `${Math.abs(degrees).toFixed(1)}° ${degrees < 0 ? 'left' : 'right'}`;
+    $('reveal-log').textContent = [
+      `Steps      ${result.steps} × ${result.stride.toFixed(3)}m = ${result.walked.toFixed(2)}m`,
+      `GPS        ${checks.gps === null ? 'none' : checks.gps.toFixed(1) + 'm'}`,
+      `Gyroscope  ${signed(right)}`,
+      `Compass    ${checks.compass === null ? 'none' : signed(checks.compass)}`,
+      `Drift      ${result.drift.toFixed(2)}°/s removed`
+    ].join('\n');
+  }
+
+  shareText = `${round.practice ? 'Blindstride practice' : `Blindstride #${courseNumber(round.date)}`} 🧭 ${scored ? `${formatErrors(result)} · ${points} pts` : ''}`;
   $('share').hidden = !scored;
   $('share').textContent = 'SHARE';
   $('share-status').hidden = true;
-  $('retry').hidden = !poor;
+  $('retry').hidden = !failed;
   $('again').hidden = !round.practice;
   show('reveal');
-  drawReveal(result);
+  if (!failed) drawReveal(result);
 }
 
 async function share() {
@@ -728,50 +1000,36 @@ function setting(name, fallback) {
   return Number.isFinite(n) ? n : fallback;
 }
 
-function fakeGps(onFix) {               // starts poor, then settles at `acc`
-  const send = accuracy => onFix({ lat: 40, lng: -75, accuracy, timestamp: Date.now(), at: Date.now() });
-  const first = setTimeout(send, 300, 25);
-  const timer = setInterval(send, 1000, setting('acc', 5));
-  return () => { clearTimeout(first); clearInterval(timer); };
-}
-
-// Builds the track of someone who walks the course at a random compass heading and misses
-// the endpoint by exactly `err` meters. Only the last leg is bent, so leg 1 stays true.
-function simulateWalk(course) {
-  const speed = Math.max(setting('speed', 1.4), 0.1), pause = Math.max(setting('pause', 3), 0);
-  const noise = setting('noise', 0), accuracy = setting('walkacc', 5);
-  const heading = Math.random() * 2 * Math.PI, missAngle = Math.random() * 2 * Math.PI, err = setting('err', 4);
-
-  const route = coursePoints(course);
-  route.push({ x: route.at(-1).x + err * Math.sin(missAngle), y: route.at(-1).y + err * Math.cos(missAngle) });
-  route.splice(-2, 1);
-  const lengths = route.slice(1).map((p, i) => distance(route[i], p));
-  const total = Math.min(lengths.reduce((a, b) => a + b, 0), Math.max(setting('walk', Infinity), 0));
-
-  const positionAt = d => {
-    for (let i = 0; i < lengths.length; i++) {
-      if (d <= lengths[i] || i === lengths.length - 1) {
-        const f = Math.min(d / lengths[i], 1), a = route[i], b = route[i + 1];
-        return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
-      }
-      d -= lengths[i];
-    }
-  };
-  const jitter = () => noise * Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
-
-  // One fix a second: stand for `pause` seconds, walk, then stand for 2 seconds.
-  const beginAt = Date.now(), stopAt = beginAt + (pause + total / speed + 2) * 1000;
-  const lat0 = 40, lng0 = -75, fixes = [];
-  for (let at = beginAt; at <= stopAt; at += 1000) {
-    const walked = Math.min(Math.max((at - beginAt) / 1000 - pause, 0) * speed, total);
-    const p = toGround(positionAt(walked), heading);
-    fixes.push({                        // toMeters in reverse
-      lat: lat0 + (p.y + jitter()) / EARTH_RADIUS * 180 / Math.PI,
-      lng: lng0 + (p.x + jitter()) / (EARTH_RADIUS * Math.cos(rad(lat0))) * 180 / Math.PI,
-      accuracy, timestamp: at, at
+// Raw readings at 60 per second: stand 1.5 s, walk, stand 1 s, rotate by `turn` degrees
+// (right is positive) at 60°/s, then stand 1 s. The phone is tilted 20° toward the player.
+function simulateReadings({ beginAt, steps, turn }) {
+  const STEP_MS = 560, walkEnd = 1500 + steps * STEP_MS, turnMs = Math.abs(turn) / 60 * 1000;
+  const total = walkEnd + 1000 + turnMs + 1000;
+  const up = [0, Math.sin(rad(20)), Math.cos(rad(20))], drift = setting('bias', 0), list = [];
+  for (let t = 0; t <= total; t += 1000 / 60) {
+    const walking = t > 1500 && t < walkEnd, turning = t >= walkEnd + 1000 && t < walkEnd + 1000 + turnMs;
+    const phase = (t - 1500) / STEP_MS * 2 * Math.PI;
+    const bounce = walking ? 1.8 * Math.sin(phase) + 0.5 * Math.sin(2 * phase + 1) : 0;
+    const sway = walking ? 12 * Math.cos(phase / 2) : 0;            // turns back and forth every two steps
+    const rate = sway + drift + (turning ? Math.sign(turn) * 60 : 0);
+    const shake = () => (Math.random() - 0.5) * 0.3;
+    list.push({
+      t: beginAt + t,
+      a: up.map(v => v * (9.81 + bounce) + shake()),
+      g: up.map(v => -v * rate + shake())                           // right turns are negative around `up`
     });
   }
-  return { fixes, before: fixes[0], beginAt, stopAt };
+  return { readings: list, pressAt: beginAt + total - HOLD_MS, stopAt: beginAt + total };
+}
+
+// A whole attempt that misses by exactly `derr` meters and `aerr` degrees. Steps are whole
+// numbers, so the stride is adjusted slightly to make them add up to the distance asked for.
+function simulateWalk({ distance, side, angle }) {
+  const walked = Math.max(distance + setting('derr', -0.4), 0);
+  const steps = Math.max(Math.round(setting('steps', Math.max(walked / stride.meters, STEP_MIN_RUN))), 0);
+  const turn = (angle + setting('aerr', 6)) * (side === 'right' ? 1 : -1) * (params.get('wrong') === '1' ? -1 : 1);
+  const usedStride = params.has('steps') ? stride.meters : walked / steps;
+  return { ...simulateReadings({ beginAt: walk.beginAt, steps, turn }), stride: usedStride };
 }
 
 /* ------------------------------------------------------------------ start up */
@@ -779,26 +1037,35 @@ function simulateWalk(course) {
 $('start').onclick = () => {
   if (!round.practice && round.date !== todayKey()) return showHome();   // left open past midnight
   loadGame();
-  if (!round.practice && game.last?.date === round.date) return showHome();   // played in another tab
+  if (!round.practice && playedOn(round.date)) return showHome();        // played in another tab
   showReady();
 };
 $('practice').onclick = $('practice-new').onclick = $('again').onclick = showPractice;
 $('practice-exit').onclick = $('reveal-home').onclick = showHome;
 $('begin').onclick = beginWalk;
-$('gps-retry').onclick = $('retry').onclick = showReady;
-$('ready-cancel').onclick = () => { stopGps(); round.practice ? showCourse() : showHome(); };
+$('motion-retry').onclick = $('retry').onclick = showReady;
+$('ready-cancel').onclick = () => { stopGps(); round.practice ? showChallenge() : showHome(); };
 $('share').onclick = share;
+
+$('calibrate-open').onclick = () => showCalibrate(showChallenge);
+$('cal-walk').onclick = $('cal-redo').onclick = startCalibrationWalk;
+$('cal-finish').onclick = finishCalibrationWalk;
+$('cal-height').onsubmit = useHeight;
+$('cal-save').onclick = () => { saveStride(measured); afterCalibration(); };
+$('cal-cancel').onclick = () => { stopCalibrationWalk(); afterCalibration(); };
+
 document.querySelectorAll('[data-units]').forEach(b => b.onclick = () => {
   units = b.dataset.units;
   writeStore('blindstride.units', units);
-  showCourse();
+  showChallenge();
 });
 
-if (!window.isSecureContext) console.info('Blindstride: location needs HTTPS or localhost. Add ?debug=1 to try the game without GPS.');
+if (!window.isSecureContext) console.info('Blindstride: motion sensors need HTTPS. Add ?debug=1 to try the game without them.');
 if (DEBUG) {
-  window.blindstride = { mulberry32, dailyCourse, generateCourse, courseNumber, coursePoints, courseSteps, toMeters, evaluate, simulateWalk, pointsFor };
-  console.info('Blindstride debug mode: GPS is simulated and results are not saved.');
+  window.blindstride = { mulberry32, dailyChallenge, generateChallenge, courseNumber, measureYaw, detectSteps, evaluate, distancePoints, anglePoints };
+  console.info('Blindstride debug mode: motion is simulated and results are not saved.');
 }
+loadStride();
 showHome();
 })();
 </script>
