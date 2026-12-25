@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-BLINDSTRIDE v0.6: a daily game of distance and rotation. One file, no build step, no dependencies.
+BLINDSTRIDE v0.6.1: a daily game of distance and rotation. One file, no build step, no dependencies.
 
   TABLETOP   slide the phone along a table, then rotate it. Distance comes from the
              accelerometer (experimental; see SLIDE in the sensor math section).
@@ -11,6 +11,8 @@ BLINDSTRIDE v0.6: a daily game of distance and rotation. One file, no build step
              It runs on Supabase, set up by supabase/schema.sql. The game's own analytics go
              to PostHog. Fill in the three constants under "leaderboard and analytics" to turn
              them on. Left empty, the game works without them.
+  PAGEVIEWS  counted by Vercel Web Analytics (the /_vercel/insights script in the head).
+             It only loads on Vercel, with Analytics turned on in the project.
 
 HOW TO RUN
   Browsers only share motion sensors on a secure page, so serve this file over HTTPS:
@@ -22,7 +24,7 @@ HOW TO RUN
 DEBUG MODE (test the reveal and scoring at a desk)
   Add ?debug=1 to the address. Steps and rotation are simulated as raw sensor readings
   and go through the real measuring code. Results and stride are never saved, and nothing is
-  posted to the leaderboard or counted in the analytics.
+  posted to the leaderboard or counted in the game's own analytics. Vercel still counts the page view.
   Tap START, then BEGIN, then press and hold the black screen for half a second (from one
   second after BEGIN). Optional settings, for example ?debug=1&mode=walk&derr=1.2&aerr=-15:
     mode=walk     open in this mode, or mode=tabletop (or tap the toggle)
@@ -76,6 +78,7 @@ SENSOR LOG (check the sensors on a real walk)
 <meta name="twitter:title" content="Blindstride — slide, spin, lock in by feel">
 <meta name="twitter:description" content="A daily game of distance and rotation. Slide your phone along a table, or walk, then rotate it a set angle on a black screen.">
 <meta name="twitter:image" content="https://www.blindstride.com/og.png">
+<script defer src="/_vercel/insights/script.js"></script>
 <style>
   :root {
     --bg: #0a0a0b;
@@ -264,7 +267,7 @@ SENSOR LOG (check the sensors on a real walk)
       </div>
       <button type="button" class="link" id="calibrate-open"></button>
       <p id="experimental">Experimental tracking</p>
-      <p class="version">v0.6</p>
+      <p class="version">v0.6.1</p>
     </footer>
   </div>
 </main>
