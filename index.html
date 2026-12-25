@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-BLINDSTRIDE v0.7: a daily game of distance and rotation. One file, no build step, no dependencies.
+BLINDSTRIDE v0.7.1: a daily game of distance and rotation. One file, no build step, no dependencies.
 
   TABLETOP   slide the phone along a table, then rotate it. Distance comes from the
              accelerometer (experimental; see SLIDE in the sensor math section).
@@ -47,7 +47,7 @@ DEBUG MODE (test the reveal and scoring at a desk)
 SLIDE TUNING (tune Tabletop on a real phone)
   Add ?debug=sensors on a phone. The game uses the real sensors and never saves. During a
   Tabletop attempt the black screen shows forward acceleration, velocity, displacement and yaw,
-  and the reveal lets you change the slide calibration. To tune it, slide the phone along a
+  and the reveal lets you change the slide calibration. Displacement says "moving" until the phone stops. To tune it, slide the phone along a
   ruler a few times, then divide the true distance by the measured one. Try that number with
   ?debug=sensors&cal=1.05, and make it permanent in the SLIDE_CALIBRATION constant.
   When a slide is measured wrong, tap COPY TRACE on the reveal (also in ?debug=1) and send the
@@ -271,7 +271,7 @@ SENSOR LOG (check the sensors on a real walk)
       </div>
       <button type="button" class="link" id="calibrate-open"></button>
       <p id="experimental">Experimental tracking</p>
-      <p class="version">v0.7</p>
+      <p class="version">v0.7.1</p>
     </footer>
   </div>
 </main>
@@ -468,8 +468,14 @@ const STEADY_ACCEL = 0.03;            // m/s²; largest change during such a mom
 const MAX_REST_ERROR = 0.6;           // m/s²; a larger error in gravity isn't from setting off early
 const SLIDE_START_MS = 80;            // a push must last longer than this to start a slide
 const SLIDE_LEAD_MS = 300;            // a slide starts gently, so integrate from this long before it shows
-const MIN_SLIDE = 0.5;                // inches; less than this is settling the phone, not a slide
-const SLOW_SLIDE_MS = 4000;           // a longer slide drifts too much to be trusted
+const MAX_SLIDE_TILT = 5;             // degrees; more change than this is putting the phone down, not a slide
+const STEADY_TURN = 0.5;              // deg/s; largest change of turn rate while the phone rests
+const TURN_LEAD_MS = 300;             // a push that starts this close to the rotation is part of the rotation
+const SENSOR_NOISE = 0.01;            // m/s²; a phone at rest always shakes about this much
+const MAX_CREEP = 0.02;               // m/s² per second; how fast gravity can go wrong once drift is known
+const MAX_DRIFT = 1.5;                // deg/s; a gyroscope that reports more than this is really turning
+const MIN_SLIDE = 0.5;                // inches; without a movement of at least this, there was no slide
+const SLOW_SLIDE_MS = 4000;           // a longer movement drifts too much to be trusted
 const COASTING = 0.35;                // above this share of the top speed, the phone is still moving
 const ROTATION_START = 15;            // degrees off the starting direction that make it a rotation
 const ROTATION_RATE = 10;             // deg/s; tracing the rotation back to where it began
@@ -710,7 +716,7 @@ function detectSteps(readings, yaw, beginAt, until) {
    position, so adding up acceleration × time gives velocity, and adding up velocity × time
    gives displacement. The catch is that a constant error b in acceleration grows into ½·b·t² of
    displacement: 0.05 m/s² is an inch after one second, four after two and sixteen after four.
-   So only the slide itself is integrated, never the waiting before or after it.
+   So only the movements themselves are integrated, never the waiting between them.
 
    1. Remove gravity. The steadiest moment of the second after BEGIN gives gravity as this phone
       reports it, sensor offset included. A phone rocks by a degree or so on its camera bump, which
@@ -721,20 +727,21 @@ function detectSteps(readings, yaw, beginAt, until) {
       up, so making gravity's z positive makes both the same.
    2. Project it on the forward axis: the top edge, made level, turned back by the current yaw
       so that a slight twist of the phone while sliding doesn't bend the axis.
-   3. Check what "still" looks like. A player who sets off before the second is over spoils the
-      gravity of step 1: the push is taken for gravity, and everything after it seems to
-      accelerate backwards. The last steady moment before the rotation shows this, because there
-      the acceleration should be zero. If it isn't, that moment becomes the zero instead.
+   3. Find the rests: almost a second in which the raw readings hold still and shake no more than
+      in the quietest moment of the attempt. There gravity and gyroscope drift are measured again,
+      so a phone that was still settling at BEGIN, or a gyroscope that drifts, can't seem to
+      accelerate while it lies still. The error found at a rest is also taken off what came before it.
+      A pause too short for that is only used when the player set off before the still second was
+      over, which spoils the gravity of step 1.
    4. Find the still stretches: smoothed acceleration and turn rate both near zero for 150 ms.
       They count as zero acceleration.
-   5. Find the slide. It starts when forward acceleration stays above a threshold for 80 ms, and
-      ends at the first long stillness after that or where the rotation begins. (The sensor isn't
-      at the center of the phone, so rotating swings it around and looks like movement.) Settling
-      the phone by less than half an inch isn't the slide, so the search goes on after it.
+   5. Find the movements. One starts when forward acceleration stays above a threshold for 80 ms, in
+      either direction, and ends at the first long stillness after that or where the rotation begins.
+      (The sensor isn't at the center of the phone, so rotating swings it around and looks like
+      movement.) Every push and every pull back counts, so the slide is their sum.
       A steady push has no acceleration either. If velocity at the start of a still stretch is not
-      yet well below the top speed, the phone may be coasting, and the slide goes on. If it then
-      never slows down before the rotation, that stretch was the stop after all. (Velocity in
-      the opposite direction can only be error, so that is a stop.)
+      yet well below the top speed, the phone may be coasting, and the movement goes on. If it then
+      never slows down before the rotation, that stretch was the stop after all. A rest is always a stop.
    6. At each stop velocity must be 0 (a zero-velocity update). Whatever is left there is error.
       A constant b makes it grow evenly over the time T since the last stop, so it added
       (leftover velocity) × T / 2 to the displacement, which is taken off again. This is the same
@@ -744,35 +751,71 @@ function detectSteps(readings, yaw, beginAt, until) {
    four seconds is itself a slow signal, so such a filter removes most of the slide.
 
    Returns inches (raw, possibly negative), moved, reliable, `segment`, `gravity` (as reported at
-   rest), `readings` and `forward` for the debug trace, and accel (m/s²), velocity (m/s) and soFar (inches, before step 6) for the live readout. */
+   rest), `readings` and `forward` for the debug trace, and for the live readout accel (m/s²),
+   velocity (m/s) and settled: false while a movement hasn't ended, when inches isn't final yet. */
 function measureSlide(all, allYaw, beginAt, until) {
   let end = 0;
   while (end < all.length && all[end].t < until) end++;
-  end = Math.min(end, rotationStart(all, allYaw));
+  const rotation = rotationStart(all, allYaw), turned = rotation < end;
+  end = Math.min(end, rotation);
   const readings = all.slice(0, end), axes = [0, 1, 2], last = end - 1;
-  const nothing = { inches: 0, moved: false, reliable: false, segment: null, gravity: [0, 0, 0], readings, forward: readings.map(() => 0), accel: 0, velocity: 0, soFar: 0 };
+  const nothing = { inches: 0, moved: false, reliable: false, segment: null, gravity: [0, 0, 0], readings, forward: readings.map(() => 0), accel: 0, velocity: 0, settled: true };
   const averages = (list, from, to) => axes.map(axis => mean(list.slice(from, to + 1).map(v => v[axis])));
   const apart = (a, b) => Math.hypot(...axes.map(axis => a[axis] - b[axis]));
 
   // Step 1. The tap on BEGIN shakes the phone, so the still second is used from TAP_MS on.
   const raw = readings.map(r => r.a), spins = readings.map(r => r.g);
-  let rested = null;
+  let rested = null, quietest = Infinity;
   for (let from = 0, to = 0; from < end; from++) {
     if (readings[from].t < beginAt + TAP_MS) continue;
     while (to < last && readings[to].t - readings[from].t < REST_MS) to++;
     if (readings[to].t > beginAt + BASELINE_MS) break;
     const level = averages(raw, from, to), shake = mean(raw.slice(from, to + 1).map(a => apart(a, level)));
-    if (!rested || shake < rested.shake) rested = { from, to, level, shake };
+    const spin = averages(spins, from, to), wobble = mean(spins.slice(from, to + 1).map(g => apart(g, spin)));
+    const score = shake / STILL_ACCEL + (wobble + Math.hypot(...spin)) / STILL_TURN;
+    if (!rested || score < rested.score) rested = { from, to, level, shake, spin, wobble, score };
   }
   if (!rested) return nothing;
-  const rest = rested.level, offset = averages(spins, rested.from, rested.to);        // offset: gyroscope drift
+  const rest = rested.level;
+  // Gyroscope drift. A phone that is still settling turns too, and taking that for drift would tilt
+  // gravity further and further, so only a small and steady rate counts.
+  let offset = rested.wobble < STEADY_TURN && Math.hypot(...rested.spin) < MAX_DRIFT ? rested.spin : [0, 0, 0];
   const sign = rest[2] >= 0 ? 1 : -1, size = Math.hypot(...rest) || 1;
   let reliable = rested.shake < MAX_REST_SHAKE;
 
+  // Step 3: rests, as index pairs. A long moment in which the raw readings hold still.
+  const smoothed = list => {
+    const parts = axes.map(axis => smooth(readings, list.map(v => v[axis]), STILL_SMOOTH_MS));
+    return readings.map((_, i) => parts.map(part => part[i]));
+  };
+  // Sliding on a table shakes the phone a little, even at an even speed or a gentle, even push. That
+  // tells it from a rest, which shakes no more than the quietest moment of the attempt.
+  for (let from = 0, to = 0; from < end; from += 5) {
+    while (to < last && readings[to].t - readings[from].t < REST_MS) to++;
+    if (readings[to].t - readings[from].t < REST_MS) break;
+    const level = averages(raw, from, to);
+    quietest = Math.min(quietest, mean(raw.slice(from, to + 1).map(a => apart(a, level))));
+  }
+  const rests = [], calmRaw = smoothed(raw), calmSpins = smoothed(spins);
+  for (let from = 0, to = 0; from < end; from += 3) {
+    if (readings[from].t < beginAt + TAP_MS) continue;
+    while (to < last && readings[to].t - readings[from].t < LONG_REST_MS) to++;
+    if (readings[to].t - readings[from].t < LONG_REST_MS) break;
+    const level = averages(raw, from, to), spin = averages(spins, from, to);
+    if (Math.hypot(...spin) > MAX_DRIFT) continue;
+    let held = mean(raw.slice(from, to + 1).map(a => apart(a, level))) < 1.4 * Math.max(quietest, SENSOR_NOISE);
+    for (let i = from; held && i <= to; i++) held = apart(calmRaw[i], level) < STEADY_ACCEL && apart(calmSpins[i], spin) < STEADY_TURN;
+    if (!held) continue;
+    if (rests.length && from <= rests.at(-1)[1]) rests.at(-1)[1] = to;
+    else rests.push([from, to]);
+  }
+
   // Steps 1 and 2.
   let gravity = rest.map(v => v * sign);
-  const moving = [], turning = [];                                       // moving: right, forward, up
+  const moving = [], turning = [], ups = [];                             // moving: right, forward, up
+  const legs = [];                                                       // what gravity was off by when each rest began
   readings.forEach((r, i) => {
+    let resting = rests.find(([from, to]) => from <= i && i <= to);
     const w = r.g.map((v, axis) => rad(v - offset[axis]));               // ω, in radians per second
     // Until the steady moment is over gravity is already known, and shaking from the tap shouldn't move it.
     if (i > rested.to) {
@@ -782,23 +825,44 @@ function measureSlide(all, allYaw, beginAt, until) {
       const length = Math.hypot(...gravity);
       gravity = gravity.map(v => v * size / length);                     // turning can't change its size
     }
+    if (resting?.[0] === i) {                                            // gravity is what a phone at rest reports
+      const level = averages(raw, ...resting).map(v => v * sign), error = level.map((v, axis) => v - gravity[axis]);
+      // Since the last rest the error can only have crept up. A sudden one is a very even push.
+      const seconds = legs.length ? (r.t - readings[legs.at(-1).rest[1]].t) / 1000 : Infinity;
+      if (Math.hypot(...error) > STILL_ACCEL + MAX_CREEP * seconds) {
+        rests.splice(rests.indexOf(resting), 1);
+        resting = null;
+      } else {
+        legs.push({ rest: resting, level, error });
+        offset = averages(spins, ...resting);
+      }
+    }
+    if (resting) gravity = legs.at(-1).level;
     const up = gravity.map(v => v / size);
+    ups.push(up);
     const top = [0, 1, 0].map((v, axis) => v - up[1] * up[axis]);        // the top edge, made level
     const length = Math.hypot(...top) || 1, ahead = top.map(v => v / length), right = cross(ahead, up);
-    const linear = r.a.map((v, axis) => v * sign - gravity[axis]);
-    const x = dot(linear, right), y = dot(linear, ahead), cos = Math.cos(rad(allYaw[i])), sin = Math.sin(rad(allYaw[i]));
     // Turned right by θ, the phone's `ahead` points cos θ forward and its `right` points -sin θ forward.
-    moving.push([x * cos + y * sin, y * cos - x * sin, dot(linear, up)]);
-    turning.push(w);
+    const cos = Math.cos(rad(allYaw[i])), sin = Math.sin(rad(allYaw[i]));
+    const project = v => {
+      const x = dot(v, right), y = dot(v, ahead);
+      return [x * cos + y * sin, y * cos - x * sin, dot(v, up)];
+    };
+    moving.push(resting ? [0, 0, 0] : project(r.a.map((v, axis) => v * sign - gravity[axis])));
+    turning.push(resting ? [0, 0, 0] : w);
+    if (resting?.[0] === i) legs.at(-1).error = project(legs.at(-1).error);
+  });
+  // An error found at a rest grew evenly since the rest before it. Without one, it was there from the start.
+  legs.forEach(({ rest: [until], error }, k) => {
+    const from = k ? legs[k - 1].rest[1] : -1, off = Math.hypot(...error);
+    legs[k].off = off;
+    if (off > MAX_REST_ERROR) return;
+    for (let i = from + 1; i < until; i++) moving[i] = moving[i].map((v, axis) => v - error[axis] * (k ? (i - from) / (until - from) : 1));
   });
 
-  const smoothed = list => {
-    const parts = axes.map(axis => smooth(readings, list.map(v => v[axis]), STILL_SMOOTH_MS));
-    return readings.map((_, i) => parts.map(part => part[i]));
-  };
   const calm = smoothed(moving), turn = smoothed(turning).map(v => Math.hypot(...v));
 
-  // Step 3: look back from the end for a steady moment. A gentle, even braking looks steady too, so
+  // Step 3, short pauses: look back from the end for a steady moment. A gentle, even braking looks steady too, so
   // unless the phone moved right after the still second, only a long moment counts.
   let zero = [0, 0, 0], corrected = false;
   const leaves = calm.findIndex((v, i) => i > rested.to && Math.hypot(...v) > STILL_ACCEL);
@@ -831,15 +895,14 @@ function measureSlide(all, allYaw, beginAt, until) {
   for (const [from, to] of stops) used.fill(0, from, to + 1);
   const lasts = ([from, to]) => readings[to].t - readings[from].t;
 
-  // Steps 5 and 6 for the slide whose push is noticed at reading `noticed`.
-  const integrate = noticed => {
+  // Steps 5 and 6 for the movement noticed at reading `noticed`. The one before it ended at `after`.
+  const integrate = (noticed, after) => {
     let start = noticed;
-    while (start > 0 && readings[start - 1].t >= beginAt + TAP_MS && readings[noticed].t - readings[start].t < SLIDE_LEAD_MS) start--;
-    // The gentle beginning is part of the slide, although it looks still.
+    while (start > after && readings[start - 1].t >= beginAt + TAP_MS && readings[noticed].t - readings[start].t < SLIDE_LEAD_MS) start--;
+    // The gentle beginning is part of the movement, although it looks still.
     const accel = i => i <= noticed ? forward[i] : used[i];
-    let i = start, from = start, distance = 0, leg = 0, velocity = 0, top = 0, zupts = 0, coasted = null, ended = false, soFar = 0;
+    let i = start, from = start, distance = 0, leg = 0, velocity = 0, top = 0, zupts = 0, coasted = null, ended = false;
     const settle = () => {                                               // step 6
-      soFar = distance + leg;
       distance += leg - velocity * (readings[i].t - readings[from].t) / 1000 / 2;
       leg = 0;
     };
@@ -849,11 +912,12 @@ function measureSlide(all, allYaw, beginAt, until) {
       const next = velocity + (accel(i) + accel(i - 1)) / 2 * seconds;
       leg += (velocity + next) / 2 * seconds;
       velocity = next;
-      if (Math.abs(velocity) > Math.abs(top)) top = velocity;
+      top = Math.max(top, Math.abs(velocity));
       const stop = i > noticed && stops.find(([first]) => first === i);
       if (!stop) continue;
       const long = lasts(stop) >= STOP_MS;
-      if (top && velocity / top > (long ? COASTING : COASTING / 2)) {    // a short one needs to be a clearer stop
+      const resting = rests.some(([from, to]) => from <= stop[1] && to >= stop[0]);
+      if (!resting && Math.abs(velocity) > top * (long ? COASTING : COASTING / 2)) {    // a short one needs to be a clearer stop
         if (long) coasted ??= { i, from, distance, leg, velocity, zupts };
         continue;
       }
@@ -867,7 +931,7 @@ function measureSlide(all, allYaw, beginAt, until) {
     const latest = velocity;
     let sure = ended;
     if (!ended) {
-      const slowed = !top || velocity / top <= COASTING;
+      const slowed = Math.abs(velocity) <= top * COASTING;
       if (!slowed && coasted) {
         ({ i, from, distance, leg, velocity, zupts } = coasted);
         zupts++;
@@ -876,34 +940,42 @@ function measureSlide(all, allYaw, beginAt, until) {
       sure = slowed || ended;
       settle();                                                          // a phone at rest is what starts to rotate
     }
-    return { start, end: i, meters: distance, zupts, sure, ended, soFar, velocity: ended ? 0 : latest };
+    return { start, end: i, meters: distance, zupts, sure, ended, velocity: ended ? 0 : latest };
   };
 
-  let slide = null;
-  for (let i = rested.from; i <= last;) {
+  // Every push and pull back counts, so the slide is the sum of all movements before the rotation.
+  const moves = [];
+  for (let i = rested.from, after = rested.from; i <= last;) {
     if (Math.abs(push[i]) <= STILL_ACCEL) { i++; continue; }
     let to = i;
     while (to < last && Math.abs(push[to + 1]) > STILL_ACCEL && push[to + 1] * push[i] > 0) to++;
     if (readings[to].t - readings[i].t <= SLIDE_START_MS) { i = to + 1; continue; }
-    const found = integrate(i);
-    const inches = found.meters / METERS_PER_INCH;
-    // The first real slide forward. Failing that, whatever moved the most.
-    if (!slide || Math.abs(found.meters) > Math.abs(slide.meters) || inches >= MIN_SLIDE) slide = found;
-    if (inches >= MIN_SLIDE) break;
-    i = Math.max(found.end, to) + 1;
+    const move = integrate(i, after);
+    // Putting the phone down after BEGIN isn't a slide: it changes the phone's tilt. And what starts
+    // just before the rotation belongs to the rotation.
+    const tilt = Math.acos(Math.min(1, dot(ups[move.start], ups[move.end])));
+    const turns = turned && !move.ended && readings[last].t - readings[i].t < TURN_LEAD_MS;
+    if (tilt <= rad(MAX_SLIDE_TILT) && !turns) moves.push({ ...move, startMs: readings[move.start].t - beginAt, endMs: readings[move.end].t - beginAt });
+    after = Math.max(move.end, to);
+    i = after + 1;
   }
-  if (!slide) return { ...nothing, gravity: rest, reliable: reliable && !corrected, forward: moving.map(v => v[1]), accel: forward[last] };
+  const result = { ...nothing, gravity: rest, forward: moving.map(v => v[1]), accel: forward[last], reliable };
+  if (!moves.length) return result;
 
-  const part = readings.slice(slide.start, slide.end + 1);
-  if (part.some((r, i) => i && r.t - part[i - 1].t > MAX_SLIDE_GAP)) reliable = false;
-  const startAt = part[0].t - beginAt, endAt = part.at(-1).t - beginAt, inches = slide.meters / METERS_PER_INCH * slideCalibration;
+  // A push before the first rest had only the still second to go by. Was that wrong?
+  corrected ||= legs.length > 0 && legs[0].off > STILL_ACCEL && moves[0].start < legs[0].rest[0];
+  const gaps = moves.some(({ start, end }) => readings.slice(start + 1, end + 1).some((r, k) => r.t - readings[start + k].t > MAX_SLIDE_GAP));
+  const sum = values => values.reduce((total, v) => total + v, 0), inches = ({ meters }) => meters / METERS_PER_INCH * slideCalibration;
+  const peak = ({ start, end }) => forward.slice(start, end + 1).reduce((top, v) => Math.abs(v) > Math.abs(top) ? v : top, 0);
   return {
-    inches, moved: Math.abs(inches) >= MIN_SLIDE, gravity: rest, forward: moving.map(v => v[1]), readings, accel: forward[last], velocity: slide.velocity,
-    reliable: reliable && !corrected && slide.sure && endAt - startAt <= SLOW_SLIDE_MS,
-    soFar: (slide.ended ? slide.meters : slide.soFar) / METERS_PER_INCH * slideCalibration,
+    ...result, inches: sum(moves.map(inches)), moved: moves.some(move => Math.abs(inches(move)) >= MIN_SLIDE),
+    velocity: moves.at(-1).velocity, settled: moves.at(-1).ended,
+    reliable: reliable && !corrected && !gaps && moves.every(move => move.sure && move.endMs - move.startMs <= SLOW_SLIDE_MS),
     segment: {
-      startMs: startAt, endMs: endAt, durationMs: endAt - startAt, zupts: slide.zupts, restCorrected: corrected,
-      peakAccel: forward.slice(slide.start, slide.end + 1).reduce((top, v) => Math.abs(v) > Math.abs(top) ? v : top, 0)
+      startMs: moves[0].startMs, endMs: moves.at(-1).endMs, durationMs: sum(moves.map(move => move.endMs - move.startMs)),
+      zupts: sum(moves.map(move => move.zupts)), restCorrected: corrected,
+      peakAccel: moves.map(peak).reduce((top, v) => Math.abs(v) > Math.abs(top) ? v : top, 0),
+      moves: moves.map(move => ({ startMs: move.startMs, endMs: move.endMs, inches: inches(move) }))
     }
   };
 }
@@ -1635,7 +1707,7 @@ function startLive() {
     $('live').textContent = [
       `Forward accel  ${slide.accel.toFixed(2)} m/s²`,
       `Velocity       ${(slide.velocity / METERS_PER_INCH).toFixed(1)} in/s`,
-      `Displacement   ${slide.soFar.toFixed(1)} in`,
+      `Displacement   ${slide.settled ? Math.max(0, slide.inches).toFixed(1) + ' in' : 'moving'}`,
       `Yaw            ${(orientationYaw(headings, walk.beginAt, Infinity) ?? yaw.at(-1)).toFixed(1)}°`
     ].join('\n');
   }, 100);
@@ -1804,6 +1876,7 @@ function slideLines({ inches, segment }) {
     ...segment ? [
       `Segment    ${seconds(segment.startMs)} to ${seconds(segment.endMs)}, lasting ${seconds(segment.durationMs)}`,
       `Peak       ${segment.peakAccel.toFixed(2)} m/s² forward`,
+      `Moves      ${segment.moves.map(move => move.inches.toFixed(2)).join(', ')} in`,
       `ZUPTs      ${segment.zupts}${segment.restCorrected ? ', moved before the still second was over' : ''}`
     ] : ['Segment    none']
   ];
@@ -1811,19 +1884,24 @@ function slideLines({ inches, segment }) {
 
 // Everything needed to see why a slide was measured wrong. `samples` is forward acceleration from
 // BEGIN until the rotation or the final press, averaged over 50 ms: [ms since BEGIN, m/s²].
-// It is before the correction that `segment.restCorrected` tells of.
+// `raw` holds the readings themselves at the same times, so that the attempt can be measured again:
+// acceleration including gravity along x, y and z (m/s²), then rotation rate around them (deg/s).
 function slideTrace({ challenge, slide, slid, rotated }) {
   const round3 = v => Math.round(v * 1000) / 1000, groups = new Map();
   slide.readings.forEach((r, i) => {
     const slot = Math.floor((r.t - lastTabletop.beginAt) / TRACE_MS) * TRACE_MS;
-    groups.set(slot, [...groups.get(slot) ?? [], slide.forward[i]]);
+    groups.set(slot, [...groups.get(slot) ?? [], [slide.forward[i], ...r.a, ...r.g]]);
   });
+  const samples = [...groups].map(([ms, rows]) => [ms, ...rows[0].map((_, k) => round3(mean(rows.map(row => row[k]))))]);
+  const rounded = value => isNumber(value) ? round3(value) : Array.isArray(value) ? value.map(rounded)
+    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, rounded(v)])) : value;
   return JSON.stringify({
     version: document.querySelector('.version').textContent, sensors: SIMULATED ? 'simulated' : 'real', challenge,
-    segment: slide.segment && Object.fromEntries(Object.entries(slide.segment).map(([k, v]) => [k, isNumber(v) ? round3(v) : v])),
+    segment: rounded(slide.segment),
     rawInches: round3(slide.inches), shownInches: round3(slid), rotatedDegrees: round3(rotated), calibration: slideCalibration,
     gravity: slide.gravity.map(round3),
-    samples: [...groups].map(([ms, values]) => [ms, round3(mean(values))])
+    samples: samples.map(([ms, forward]) => [ms, forward]),
+    raw: samples.map(([, , ...values]) => values)
   });
 }
 
