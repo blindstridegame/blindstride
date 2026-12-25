@@ -1,6 +1,11 @@
 <!DOCTYPE html>
 <!--
-BLINDSTRIDE: a daily walk-and-rotate game. One file, no build step, no dependencies.
+BLINDSTRIDE v0.3: a daily walk-and-rotate game. One file, no build step, no dependencies.
+
+  WALK       walk a distance, then rotate the phone. Distance is steps × stride.
+  TABLETOP   slide the phone along a table, then rotate it. Distance comes from the
+             accelerometer (experimental; see SLIDE in the sensor math section).
+  Each mode has its own daily challenge. Playing either one keeps the streak.
 
 HOW TO RUN
   Browsers only share motion sensors on a secure page, so serve this file over HTTPS:
@@ -22,8 +27,19 @@ DEBUG MODE (test the reveal and scoring at a desk)
     stride=0.7    stride length in meters; stride=none shows the first-run calibration
     fail=denied   motion permission refused; fail=none is a device with no sensors
     date=2026-12-26   play the challenge for another date
+  In Tabletop, derr is in inches (default -0.6, and aerr defaults to 4), and these also work:
+    mode=tabletop open in this mode (or tap the toggle)
+    lift=1        the phone is lifted and tilted while rotating
+    cal=1.05      slide calibration, see below
   To test a voided attempt, switch tabs while the screen is black, come back, and hold.
   window.blindstride exposes the challenge and scoring functions in debug mode only.
+
+SLIDE TUNING (tune Tabletop on a real phone)
+  Add ?debug=sensors on a phone. The game uses the real sensors and never saves. During a
+  Tabletop attempt the black screen shows forward acceleration, velocity, displacement and yaw,
+  and the reveal lets you change the slide calibration. To tune it, slide the phone along a
+  ruler a few times, then divide the true distance by the measured one. Try that number with
+  ?debug=sensors&cal=1.05, and make it permanent in the SLIDE_CALIBRATION constant.
 
 SENSOR LOG (check the sensors on a real walk)
   Add ?log=1 on a phone. The game plays normally, asks for location too, and the reveal
@@ -35,7 +51,7 @@ SENSOR LOG (check the sensors on a real walk)
 <meta charset="utf-8">
 <title>Blindstride</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="A daily walking game. Walk a set distance and rotate your phone a set angle, on a black screen.">
+<meta name="description" content="A daily game of distance and rotation. Walk, or slide your phone along a table, then rotate it a set angle on a black screen.">
 <meta name="theme-color" content="#000000">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="data:,">
@@ -83,11 +99,16 @@ SENSOR LOG (check the sensors on a real walk)
   .units button { border: 0; min-height: 44px; min-width: 48px; padding: 0 12px; color: var(--dim); border-radius: 3px; }
   .units button[aria-pressed="true"] { background: var(--line); color: var(--ink); }
 
+  .modes { display: grid; grid-template-columns: 1fr 1fr; border: 2px solid var(--line); border-radius: 6px; }
+  .modes button { border: 0; min-height: 48px; padding: 0 12px; color: var(--dim); border-radius: 3px; letter-spacing: .04em; }
+  .modes button[aria-pressed="true"] { background: var(--line); color: var(--ink); }
+
   .steps { list-style: none; padding: 0; font-size: clamp(32px, 10vw, 44px); line-height: 1.18; font-weight: 800; letter-spacing: -.03em; }
   svg { display: block; width: 100%; height: auto; }
   figure figcaption { display: flex; gap: 20px; font-size: 15px; color: var(--dim); }
   .key::before { content: ""; display: inline-block; width: 22px; margin-right: 8px; vertical-align: middle; border-top: 4px solid var(--ink); }
   .key.you::before { border-color: var(--paint); }
+  .key.start::before { border-color: var(--dim); }
 
   .huge { font-size: clamp(60px, 20vw, 92px); line-height: 1; font-weight: 800; letter-spacing: -.045em; }
   .points { font-size: 28px; font-weight: 700; letter-spacing: -.02em; }
@@ -95,6 +116,7 @@ SENSOR LOG (check the sensors on a real walk)
   .safety { font-size: 26px; line-height: 1.25; font-weight: 700; letter-spacing: -.015em; }
   .warn { color: var(--warn); font-weight: 700; }
   .result { display: grid; gap: 8px; }
+  .ready-text { display: grid; gap: 20px; }
   .share-text { user-select: all; -webkit-user-select: all; }
 
   h2 { font-size: 20px; font-weight: 800; margin-top: 12px; }
@@ -107,7 +129,12 @@ SENSOR LOG (check the sensors on a real walk)
   input:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
   pre { font: 500 13px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; }
 
-  /* The walk. Nothing may appear here: no text, no cursor, no selection, no long-press menu. */
+  .tuning { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .tuning input { width: 120px; }
+  #live { position: absolute; left: 20px; bottom: calc(20px + env(safe-area-inset-bottom)); color: var(--dim); pointer-events: none; }
+
+  /* The attempt. Nothing may appear here: no text, no cursor, no selection, no long-press menu.
+     (The one exception is the live sensor readout in ?debug=sensors.) */
   #walking {
     position: fixed; inset: 0; background: #000; cursor: none; touch-action: none;
     user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
@@ -121,12 +148,17 @@ SENSOR LOG (check the sensors on a real walk)
 <main class="screen" id="home" hidden>
   <header>
     <h1 id="home-title" tabindex="-1"></h1>
-    <div class="units" role="group" aria-label="Units">
+    <div class="units" id="units" role="group" aria-label="Units">
       <button type="button" data-units="m" aria-label="Meters">m</button>
       <button type="button" data-units="ft" aria-label="Feet">ft</button>
     </div>
   </header>
+  <div class="modes" id="modes" role="group" aria-label="Game mode">
+    <button type="button" data-mode="walk">WALK</button>
+    <button type="button" data-mode="tabletop">TABLETOP</button>
+  </div>
   <ol class="steps" id="steps"></ol>
+  <p id="experimental" class="dim" hidden>Experimental tracking</p>
   <p id="home-streak" class="dim"></p>
   <div id="played" class="result" hidden>
     <p class="headline" id="played-error"></p>
@@ -134,7 +166,7 @@ SENSOR LOG (check the sensors on a real walk)
     <p class="dim">Come back tomorrow.</p>
   </div>
   <div class="actions">
-    <div class="stride">
+    <div class="stride" id="stride">
       <p class="dim" id="stride-status"></p>
       <button type="button" id="calibrate-open"></button>
     </div>
@@ -142,6 +174,7 @@ SENSOR LOG (check the sensors on a real walk)
     <button type="button" id="practice">PRACTICE</button>
     <button type="button" id="practice-new">New challenge</button>
     <button type="button" id="practice-exit">Home</button>
+    <p class="dim">v0.3</p>
   </div>
 </main>
 
@@ -190,9 +223,16 @@ SENSOR LOG (check the sensors on a real walk)
 <!-- READY -->
 <main class="screen" id="ready" hidden>
   <header><h1 id="ready-title" tabindex="-1"></h1></header>
-  <p class="safety">Hold phone flat, top pointing where you’ll walk. Screen goes black. Walk straight, stop, rotate the phone flat like a compass needle, then press-and-hold to lock in. Stand still while rotating.</p>
-  <p>After START, stand still for one second with the phone pointing where you’ll walk.</p>
-  <p class="dim">Pick open, level space with nothing to trip on. Eyes up.</p>
+  <div class="ready-text" id="ready-walk">
+    <p class="safety">Hold phone flat, top pointing where you’ll walk. Screen goes black. Walk straight, stop, rotate the phone flat like a compass needle, then press-and-hold to lock in. Stand still while rotating.</p>
+    <p>After START, stand still for one second with the phone pointing where you’ll walk.</p>
+    <p class="dim">Pick open, level space with nothing to trip on. Eyes up.</p>
+  </div>
+  <div class="ready-text" id="ready-tabletop" hidden>
+    <p class="safety">Phone flat on table, screen up, top pointing away from you. Tap START — screen goes black. Slide straight forward (don’t lift), rotate flat like a compass needle, press-and-hold to lock in.</p>
+    <p>After START, leave the phone still for one second. Move it by its edges, because a finger resting on the screen can lock in early. One smooth push of about a second measures best. Stop for a moment before you rotate.</p>
+    <p class="dim">Clear about two feet of smooth table. Some cases grip too much to slide.</p>
+  </div>
   <p id="no-wakelock" class="warn" hidden>This browser can’t keep the screen on. Set your phone’s auto-lock to 2 minutes or more first, because a sleeping screen voids the attempt.</p>
   <div class="actions">
     <p id="motion-status" role="status"></p>
@@ -202,8 +242,8 @@ SENSOR LOG (check the sensors on a real walk)
   </div>
 </main>
 
-<!-- THE WALK: intentionally empty -->
-<div id="walking" hidden></div>
+<!-- THE ATTEMPT, in both modes: intentionally empty. #live is only used by ?debug=sensors -->
+<div id="walking" hidden><pre id="live" hidden></pre></div>
 
 <!-- REVEAL -->
 <main class="screen" id="reveal" hidden>
@@ -217,10 +257,11 @@ SENSOR LOG (check the sensors on a real walk)
   </div>
   <figure id="reveal-figure">
     <svg id="reveal-map" viewBox="0 0 340 236" role="img"></svg>
-    <figcaption><span class="key">Target</span><span class="key you">You</span></figcaption>
+    <figcaption><span class="key start" id="key-start" hidden>Start</span><span class="key">Target</span><span class="key you">You</span></figcaption>
   </figure>
   <p id="reveal-streak" class="dim"></p>
   <pre id="reveal-log" class="dim" hidden></pre>
+  <label id="tuning" class="tuning" hidden>Slide calibration <input id="slide-calibration" type="number" inputmode="decimal" min="0.1" max="5" step="0.01"></label>
   <div class="actions">
     <button type="button" class="main" id="retry">Try again</button>
     <button type="button" class="main" id="share">SHARE</button>
@@ -256,8 +297,29 @@ const STEP_MIN_RUN = 3;               // fewer bumps in a row than this is not w
 const STEP_MAX_TURN = 12;             // degrees within 600 ms; more means the phone is being rotated
 const TAP_MS = 400;                   // ms after START, while the tap still shakes the phone
 
+// Tabletop. Everything is measured in SI units and turned into inches at the end.
+const SLIDE_CALIBRATION = 1.0;        // multiplies every measured slide; tune it from playtests
+const METERS_PER_INCH = 0.0254;
+const STILL_ACCEL = 0.1;              // m/s²; smoothed acceleration below this may mean standing still
+const STILL_TURN = 3;                 // deg/s; and so does turning slower than this
+const STILL_MS = 250;                 // standing still for longer than this means velocity = 0
+const STILL_SURE_MS = 1000;           // too long to be the steady middle of a slide
+const STILL_SMOOTH_MS = 50;           // half-width of the smoothing window for those tests
+const SLIDE_LEAD_MS = 300;            // a slide starts gently, so integrate from this long before it shows
+const COASTING = 0.5;                 // above this share of the top speed, the phone is still moving
+const ROTATION_START = 15;            // degrees off the starting direction that make it a rotation
+const ROTATION_RATE = 10;             // deg/s; tracing the rotation back to where it began
+const MAX_TILT = 25;                  // degrees; more means the phone was lifted
+const MAX_SLIDE = 30;                 // inches; a longer reading is implausible
+const MAX_SLIDE_GAP = 150;            // ms without readings that makes a slide unreliable
+const MAX_YAW_MISMATCH = 15;          // degrees between alpha and the gyroscope before alpha is distrusted
+const MAX_HOLD_WAIT = 3000;           // ms; lock in after this long even if the phone never settles
+
 const params = new URLSearchParams(location.search);
-const DEBUG = params.get('debug') === '1';
+const SIMULATED = params.get('debug') === '1';        // simulated sensors, for a desk
+const SENSORS = params.get('debug') === 'sensors';    // real sensors with a live readout
+const DEBUG = SIMULATED || SENSORS;                   // neither one ever saves
+let slideCalibration = DEBUG ? setting('cal', SLIDE_CALIBRATION) : SLIDE_CALIBRATION;
 const LOG = !DEBUG && params.get('log') === '1';
 const $ = id => document.getElementById(id);
 const rad = degrees => degrees * Math.PI / 180;
@@ -287,25 +349,49 @@ function mulberry32(seed) {
   };
 }
 
+function challengeDraws(seed) {
+  const random = mulberry32(seed);
+  return {
+    // Draw whole numbers until one isn't a multiple of `avoid`.
+    pick(lo, hi, avoid) {
+      let n;
+      do n = lo + Math.floor(random() * (hi - lo + 1)); while (n % avoid === 0);
+      return n;
+    },
+    side: () => random() < 0.5 ? 'left' : 'right'
+  };
+}
+
 // A challenge is { distance: meters, side: 'left' | 'right', angle: degrees }.
 function generateChallenge(seed, weekend) {
-  const random = mulberry32(seed);
-  // Draw whole numbers until one isn't a multiple of `avoid`.
-  const pick = (lo, hi, avoid) => {
-    let n;
-    do n = lo + Math.floor(random() * (hi - lo + 1)); while (n % avoid === 0);
-    return n;
-  };
+  const { pick, side } = challengeDraws(seed);
   return {
     distance: pick(50, weekend ? 150 : 120, 10) / 10,   // drawn in tenths, so never a whole meter
-    side: random() < 0.5 ? 'left' : 'right',
+    side: side(),
     angle: pick(35, weekend ? 175 : 170, 45)
   };
 }
 
-const dailyChallenge = key => generateChallenge(Number(key.replaceAll('-', '')), isWeekend(key));
+// The Tabletop version: `distance` is in inches.
+function generateTabletopChallenge(seed, weekend) {
+  const { pick, side } = challengeDraws(seed);
+  return {
+    distance: pick(70, weekend ? 180 : 160, 10) / 10,   // drawn in tenths, so never a whole inch
+    side: side(),
+    angle: pick(35, weekend ? 175 : 170, 45)
+  };
+}
+
+const TABLETOP_SEED_OFFSET = 1000000000;                // keeps the two daily challenges unrelated
+const dateSeed = key => Number(key.replaceAll('-', ''));
+const dailyChallenge = (key, mode = 'walk') => mode === 'tabletop'
+  ? generateTabletopChallenge(dateSeed(key) + TABLETOP_SEED_OFFSET, isWeekend(key))
+  : generateChallenge(dateSeed(key), isWeekend(key));
 // Practice follows the same rules as today's challenge.
-const practiceChallenge = () => generateChallenge(Math.floor(Math.random() * 4294967296), isWeekend(todayKey()));
+function practiceChallenge(mode) {
+  const generate = mode === 'tabletop' ? generateTabletopChallenge : generateChallenge;
+  return generate(Math.floor(Math.random() * 4294967296), isWeekend(todayKey()));
+}
 
 /* ------------------------------------------------------------------ sensor math
 
@@ -445,10 +531,211 @@ function detectSteps(readings, yaw, beginAt, until) {
   return runs.filter(run => run.length >= STEP_MIN_RUN).flat();
 }
 
+/* SLIDE: how far the phone moved along a table, in the direction its top edge pointed at START.
+
+   Acceleration is the rate of change of velocity, and velocity is the rate of change of
+   position, so adding up acceleration × time gives velocity, and adding up velocity × time
+   gives displacement. The catch is that a constant error b in acceleration grows into ½·b·t² of
+   displacement: 0.05 m/s² is an inch after one second and four after two. So everything below
+   is about keeping b small and t short.
+
+   1. Remove gravity. The second of stillness after START gives gravity as this phone reports
+      it, sensor offset included. A phone rocks by a degree or so on its camera bump, which would
+      leak 0.17 m/s² of gravity into the forward axis, so the gyroscope keeps gravity pointing
+      down: a direction v fixed in the room changes by v × ω per second as seen from a phone
+      turning at ω radians per second. What remains after subtracting gravity is movement.
+      As in measureYaw, Android and iPhone report opposite signs. The screen faces up, so making
+      gravity's z positive makes both the same.
+   2. Project it on the forward axis: the top edge, made level, turned back by the current yaw
+      so that a slight twist of the phone while sliding doesn't bend the axis.
+   3. Find when the phone stands still: smoothed acceleration and turn rate both near zero for
+      more than 250 ms. There velocity is set to 0 (a zero-velocity update), so error can't
+      build up while the phone sits there.
+      A steady push also has no acceleration. If velocity at the start of such a pause is still
+      near the top speed, the phone was coasting, and the slide goes on. (Velocity in the
+      opposite direction can only be error, so that is a stop.)
+   4. Between two stops, integrate with the trapezoid rule. Whatever velocity is left at the
+      second stop is error. A constant b makes it grow evenly over the slide's duration T, so
+      it added (leftover velocity) × T / 2 to the displacement, which is taken off again. This
+      cancels a constant b completely.
+   5. Stop at `until` (the final press) or where the rotation begins. The sensor isn't at the
+      center of the phone, so rotating swings it around and looks like movement.
+
+   Returns { inches, moved, reliable, accel, velocity } where accel (m/s²) and velocity (m/s)
+   are the latest values, for the debug readout.                                          */
+function measureSlide(all, allYaw, beginAt, until) {
+  let end = 0;
+  while (end < all.length && all[end].t < until) end++;
+  end = Math.min(end, rotationStart(all, allYaw));
+  const readings = all.slice(0, end), yaw = allYaw.slice(0, end), axes = [0, 1, 2];
+  const nothing = { inches: 0, moved: false, reliable: false, accel: 0, velocity: 0 };
+  if (readings.length < 2) return nothing;
+
+  // The tap on START shakes the phone, so the still second is used from TAP_MS on.
+  const still = readings.filter(r => r.t >= beginAt + TAP_MS && r.t <= beginAt + BASELINE_MS);
+  if (!still.length) return nothing;
+  const rest = axes.map(axis => mean(still.map(r => r.a[axis])));
+  const offset = axes.map(axis => mean(still.map(r => r.g[axis])));      // gyroscope drift
+  const sign = rest[2] >= 0 ? 1 : -1, size = Math.hypot(...rest) || 1;
+
+  // Steps 1 and 2.
+  let gravity = rest.map(v => v * sign);
+  const moving = [], turning = [], forward = [];
+  readings.forEach((r, i) => {
+    const w = r.g.map((v, axis) => rad(v - offset[axis]));               // ω, in radians per second
+    // During the still second gravity is already known, and shaking from the tap shouldn't move it.
+    if (i && r.t > beginAt + BASELINE_MS) {
+      const seconds = Math.min(r.t - readings[i - 1].t, MAX_SENSOR_GAP) / 1000;
+      const change = cross(gravity, w);
+      gravity = gravity.map((v, axis) => v + change[axis] * seconds);
+      const length = Math.hypot(...gravity);
+      gravity = gravity.map(v => v * size / length);                     // turning can't change its size
+    }
+    const up = gravity.map(v => v / size);
+    const top = [0, 1, 0].map((v, axis) => v - up[1] * up[axis]);        // the top edge, made level
+    const length = Math.hypot(...top) || 1, ahead = top.map(v => v / length), right = cross(ahead, up);
+    const linear = r.a.map((v, axis) => v * sign - gravity[axis]);
+    // Turned right by θ, the phone's `ahead` points cos θ forward and its `right` points -sin θ forward.
+    forward.push(dot(linear, ahead) * Math.cos(rad(yaw[i])) - dot(linear, right) * Math.sin(rad(yaw[i])));
+    moving.push(linear);
+    turning.push(w);
+  });
+
+  // Step 3: stretches of stillness, as index pairs.
+  const strength = list => {
+    const parts = axes.map(axis => smooth(readings, list.map(v => v[axis]), STILL_SMOOTH_MS));
+    return readings.map((_, i) => Math.hypot(...parts.map(part => part[i])));
+  };
+  const acceleration = strength(moving), turn = strength(turning);
+  const stops = [];
+  for (let i = 0, from = -1; i <= readings.length; i++) {
+    const quiet = i < readings.length && acceleration[i] < STILL_ACCEL && turn[i] < rad(STILL_TURN);
+    if (quiet && from < 0) from = i;
+    if (!quiet && from >= 0) {
+      if (readings[i - 1].t - readings[from].t > STILL_MS) stops.push([from, i - 1]);
+      from = -1;
+    }
+  }
+
+  // Step 4. `i` moves from stop to stop, starting in the still second.
+  let meters = 0, velocity = 0, moved = false;
+  let reliable = still.every(r => Math.hypot(...axes.map(axis => r.a[axis] - rest[axis])) < 3 * STILL_ACCEL);
+  const last = readings.length - 1;
+  let i = readings.indexOf(still[0]);
+  while (i < last) {
+    const stop = stops.find(([from, to]) => from <= i && to > i);
+    if (stop) {
+      if (stop[1] === last) break;                                       // still standing here
+      i = stop[1];
+      while (i > stop[0] && readings[stop[1]].t - readings[i].t < SLIDE_LEAD_MS) i--;
+    }
+    const startAt = readings[i].t, pending = stops.filter(([from]) => from > i);
+    let distance = 0, top = 0, stopped = null;                           // top: velocity at its fastest
+    velocity = 0;
+    while (i < last) {
+      i++;
+      const ms = readings[i].t - readings[i - 1].t, seconds = ms > MAX_SENSOR_GAP ? 0 : ms / 1000;
+      if (ms > MAX_SLIDE_GAP) reliable = false;
+      const next = velocity + (forward[i] + forward[i - 1]) / 2 * seconds;
+      distance += (velocity + next) / 2 * seconds;
+      velocity = next;
+      if (Math.abs(velocity) > Math.abs(top)) top = velocity;
+      const candidate = pending.find(([from]) => from === i);
+      if (candidate && (!top || velocity / top <= COASTING ||
+          readings[candidate[1]].t - readings[i].t > STILL_SURE_MS)) { stopped = candidate; break; }
+    }
+    // A stop too short to show up above (rotating right away) still leaves only a little velocity.
+    const slowed = stopped || !top || velocity / top <= COASTING;
+    if (slowed) distance -= velocity * (readings[i].t - startAt) / 1000 / 2;
+    else reliable = false;                                               // it never came to a stop
+    if (stopped) velocity = 0;
+    meters += distance;
+    moved ||= Math.abs(distance) > METERS_PER_INCH / 4;
+  }
+
+  return { inches: meters / METERS_PER_INCH * slideCalibration, moved, reliable, accel: forward[last], velocity };
+}
+
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+// Index of the reading where the rotation began, or the number of readings if it never did:
+// find the first clear turn, then go back to where the phone started turning.
+function rotationStart(readings, yaw) {
+  let i = yaw.findIndex(v => Math.abs(v) > ROTATION_START);
+  if (i < 0) return readings.length;
+  for (; i > 0; i--) {
+    let j = i;
+    while (j > 0 && readings[i].t - readings[j].t < 100) j--;            // compare over a tenth of a second
+    const seconds = (readings[i].t - readings[j].t) / 1000;
+    if (!seconds || Math.abs(yaw[i] - yaw[j]) / seconds < ROTATION_RATE) break;
+  }
+  return i;
+}
+
+// Largest angle between the screen and level. Gravity is smoothed, so pushing the phone doesn't count.
+function largestTilt(readings) {
+  let gravity = readings[0].a, largest = 0;
+  readings.forEach((r, i) => {
+    const k = i ? 1 - Math.exp(-(r.t - readings[i - 1].t) / GRAVITY_MS) : 0;
+    gravity = gravity.map((v, axis) => v + (r.a[axis] - v) * k);
+    const level = Math.min(1, Math.abs(gravity[2]) / (Math.hypot(...gravity) || 1));
+    largest = Math.max(largest, Math.acos(level) * 180 / Math.PI);
+  });
+  return largest;
+}
+
+/* TABLETOP ROTATION: the phone lies flat, so deviceorientation's alpha is the turn around the
+   vertical axis. It grows counterclockwise, so its change is negated to make right positive,
+   and unwrapped: each change is taken the short way, so 359° to 1° counts as 2°.
+   `headings` is [{ t, alpha }]. Browsers send none while the phone lies still.
+
+   Zero is the average over the still second. Returns null if there is nothing to use. */
+function orientationYaw(headings, beginAt, stopAt) {
+  const used = headings.filter(h => h.t <= stopAt);
+  if (used.length < 2) return null;
+  let turned = 0;
+  const unwrapped = used.map((h, i) => {
+    if (i) turned -= ((h.alpha - used[i - 1].alpha + 540) % 360) - 180;
+    return turned;
+  });
+  const still = unwrapped.filter((_, i) => used[i].t <= beginAt + BASELINE_MS);
+  return turned - (still.length ? mean(still) : 0);
+}
+
 /* ------------------------------------------------------------------ scoring */
 
 const distancePoints = error => 500 * Math.exp(-error / 1.5);   // error in meters
+const slidePoints = distancePoints;                             // the same curve, with the error in inches
 const anglePoints = error => 500 * Math.exp(-error / 12);       // error in degrees
+
+/* Turns a recorded Tabletop attempt into a result. Distances are in inches.
+   `headings` holds the deviceorientation readings. If they are missing, or differ a lot from the
+   gyroscope (a compass disturbed by metal), the gyroscope's rotation is used as in Walk.   */
+function evaluateTabletop({ challenge, readings, headings, beginAt, pressAt, stopAt, voided }) {
+  const used = readings.filter(r => r.t >= beginAt && r.t <= stopAt);
+  const times = [beginAt, ...used.map(r => r.t), stopAt];
+  const gap = times.some((t, i) => i && t - times[i - 1] > MAX_SENSOR_GAP);
+  if (!used.length || (gap && !voided)) return { status: 'failed', challenge };
+
+  const { yaw, drift } = measureYaw(used, beginAt);
+  const slide = measureSlide(used, yaw, beginAt, pressAt);
+  const gyroYaw = yaw.at(-1), alphaYaw = orientationYaw(headings, beginAt, stopAt);
+  const useAlpha = alphaYaw !== null && Math.abs(alphaYaw - gyroYaw) <= MAX_YAW_MISMATCH;
+  const rotated = (useAlpha ? alphaYaw : gyroYaw) * (challenge.side === 'right' ? 1 : -1);
+
+  const distanceError = slide.inches - challenge.distance;    // minus = short
+  const angleError = rotated - challenge.angle;               // minus = under
+  const fromDistance = slidePoints(Math.abs(distanceError));
+  const total = Math.round(fromDistance + anglePoints(Math.abs(angleError)));
+  return {
+    mode: 'tabletop', status: voided ? 'voided' : 'scored', challenge, slid: slide.inches, rotated, drift,
+    distanceError, angleError, wrongWay: rotated < -5,
+    moved: slide.moved, doubtful: !slide.reliable || slide.inches < 0 || slide.inches > MAX_SLIDE,
+    lifted: largestTilt(used) > MAX_TILT, gyroYaw, alphaYaw, useAlpha,
+    points: voided ? 0 : total,
+    parts: [Math.round(fromDistance), total - Math.round(fromDistance)]
+  };
+}
 
 /* Turns a recorded walk into a result. `pressAt` is when the final press began and `stopAt`
    when it locked in. Steps count until the press, and rotation until the lock-in.        */
@@ -482,13 +769,16 @@ function evaluate({ challenge, readings, beginAt, pressAt, stopAt, stride, voide
 /* ------------------------------------------------------------------ storage
 
    blindstride.game   = { last: {format: 2, date, status, distanceError, angleError, wrongWay, points},
-                          streak: {count, date},
+                          tabletop: the same as `last` for Tabletop, with distanceError in inches,
+                          streak: {count, date},            shared by both modes
                           history: [{format: 2, date, distanceError, angleError, wrongWay, points, compass, gps}] }
+                        Tabletop entries in `history` have mode: "tabletop".
                         Entries without `format` are from the first version of the game.
    blindstride.stride = { meters, source: "walk" | "height" }
+   blindstride.mode   = "walk" | "tabletop"
    blindstride.units  = "m" | "ft"                                                       */
 
-const emptyGame = () => ({ last: null, streak: { count: 0, date: null }, history: [] });
+const emptyGame = () => ({ last: null, tabletop: null, streak: { count: 0, date: null }, history: [] });
 let game = emptyGame();
 
 function readStore(key) { try { return localStorage.getItem(key); } catch { return null; } }
@@ -502,7 +792,10 @@ function loadGame() {
   } catch { /* unreadable data: keep what we have */ }
 }
 
-const playedOn = key => game.last?.format === 2 && game.last.date === key ? game.last : null;
+function playedOn(key, mode) {
+  const last = mode === 'tabletop' ? game.tabletop : game.last;
+  return last?.format === 2 && last.date === key ? last : null;
+}
 
 // A streak is alive if its last scored day is today or yesterday.
 function streakOn(key) {
@@ -510,18 +803,26 @@ function streakOn(key) {
   return date && dayIndex(key) - dayIndex(date) <= 1 ? count : 0;
 }
 
-function recordDaily(key, result, checks) {
+function recordDaily(key, mode, result, checks) {
   loadGame();                           // another tab may have finished first
-  if (result.status === 'failed' || playedOn(key)) return;
+  if (result.status === 'failed' || playedOn(key, mode)) return;
   const { status, distanceError, angleError, wrongWay, points } = result;
   const entry = { format: 2, date: key, distanceError, angleError, wrongWay, points };
-  game.last = { ...entry, status };
+  if (mode === 'tabletop') entry.mode = mode;
+  game[mode === 'tabletop' ? 'tabletop' : 'last'] = { ...entry, status };
   if (status === 'scored') {
-    // The day may already count if the first version of the game was played earlier today.
+    // The day may already count from the other mode, or from the first version of the game.
     game.streak = { count: streakOn(key) + (game.streak.date === key ? 0 : 1), date: key };
     game.history.push({ ...entry, ...checks });
   }
   if (!DEBUG) writeStore('blindstride.game', JSON.stringify(game));
+}
+
+// Debug starts in the mode from the address, or the saved one, and doesn't save changes.
+let mode = ((DEBUG && params.get('mode')) || readStore('blindstride.mode')) === 'tabletop' ? 'tabletop' : 'walk';
+function setMode(value) {
+  mode = value;
+  if (!DEBUG) writeStore('blindstride.mode', mode);
 }
 
 let units = readStore('blindstride.units') === 'ft' ? 'ft' : 'm';
@@ -529,7 +830,7 @@ let units = readStore('blindstride.units') === 'ft' ? 'ft' : 'm';
 const plausibleStride = meters => meters >= 0.35 && meters <= 1.3;
 let stride = null;
 function loadStride() {
-  if (DEBUG) {
+  if (SIMULATED) {
     if (params.get('stride') !== 'none') stride = { meters: setting('stride', 0.7), source: 'walk' };
     return;
   }
@@ -548,14 +849,19 @@ function saveStride(value) {
 const formatLength = (meters, digits = 1) => units === 'ft' ? `${(meters * FEET).toFixed(digits)}ft` : `${meters.toFixed(digits)}m`;
 const formatStreak = n => `Streak: ${n} ${n === 1 ? 'day' : 'days'}`;
 
-// "0.4m short · 6° over". Errors are always in meters, so shared results compare.
-function formatErrors({ distanceError, angleError, wrongWay }) {
-  const meters = Math.abs(distanceError).toFixed(1), degrees = Math.round(Math.abs(angleError));
-  return `${meters}m ${meters === '0.0' ? 'off' : distanceError < 0 ? 'short' : 'long'} · ` +
+const formatInches = inches => `${inches.toFixed(1).replace(/^-/, '−').replace(/^−0\.0$/, '0.0')}″`;
+
+// "0.4m short · 6° over". Walk errors are always in meters and Tabletop errors in inches, so
+// shared results compare.
+function formatErrors({ mode, distanceError, angleError, wrongWay }) {
+  const size = Math.abs(distanceError).toFixed(1), degrees = Math.round(Math.abs(angleError));
+  return `${size}${mode === 'tabletop' ? '″' : 'm'} ${size === '0.0' ? 'off' : distanceError < 0 ? 'short' : 'long'} · ` +
     `${degrees}° ${wrongWay ? 'off, wrong way' : degrees === 0 ? 'off' : angleError < 0 ? 'under' : 'over'}`;
 }
 
-const challengeSteps = c => [`Walk ${formatLength(c.distance)}`, `Rotate ${c.side} ${c.angle}°`];
+const challengeSteps = (c, mode) => mode === 'tabletop'
+  ? [`Slide ${formatInches(c.distance)}`, `→ rotate ${c.side} ${c.angle}°`]
+  : [`Walk ${formatLength(c.distance)}`, `Rotate ${c.side} ${c.angle}°`];
 
 /* ------------------------------------------------------------------ drawing */
 
@@ -599,10 +905,42 @@ function drawReveal({ challenge, walked, rotated }) {
     `Target ${formatLength(challenge.distance)} and ${challenge.angle}° ${challenge.side}. You walked ${formatLength(walked)} and rotated ${Math.round(Math.abs(rotated))}° ${you < 0 ? 'left' : 'right'}.`);
 }
 
+// Tabletop, seen from above and to scale: where the phone started, where it should have ended up
+// and where it did. The phone is assumed to rotate around its center.
+function drawTabletopReveal({ challenge, slid, rotated }) {
+  const width = 340, height = 320, cx = width / 2, phoneWide = 2.8, phoneLong = 5.8, room = 3.6;   // inches
+  const shown = Math.max(-10, Math.min(MAX_SLIDE + 6, slid));            // a wild reading still fits
+  const high = Math.max(challenge.distance, shown) + room, low = Math.min(0, shown) - room;
+  const scale = height / (high - low), y = inches => (high - inches) * scale;
+  const side = challenge.side === 'right' ? 1 : -1;
+
+  // A rounded phone outline with a bar at its top edge, turned clockwise around its center.
+  const phone = (inches, degrees, color, lineWidth, extra = '') => {
+    const w = phoneWide * scale, h = phoneLong * scale;
+    return `<g transform="translate(${cx} ${y(inches).toFixed(1)}) rotate(${degrees.toFixed(1)})">` +
+      `<rect x="${(-w / 2).toFixed(1)}" y="${(-h / 2).toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="5" fill="none" stroke="${color}" stroke-width="${lineWidth}" ${extra}/>` +
+      svgPath(`M${(-w / 5).toFixed(1)} ${(-h / 2 + 7).toFixed(1)}h${(w * 2 / 5).toFixed(1)}`, color, lineWidth) +
+      `<circle r="3" fill="${color}"/></g>`;
+  };
+  const label = (inches, x, anchor, color, first, second) =>
+    svgText(x, y(inches) - 4, first, color, anchor) + svgText(x, y(inches) + 14, second, color, anchor);
+  const turnText = `${Math.round(Math.abs(rotated))}° ${rotated * side < 0 ? 'left' : 'right'}`;
+
+  $('reveal-map').innerHTML =
+    svgPath(`M${cx} ${y(0).toFixed(1)}V${y(Math.max(challenge.distance, shown)).toFixed(1)}`, 'var(--line)', 2) +
+    phone(0, 0, 'var(--dim)', 2) +
+    phone(challenge.distance, challenge.angle * side, 'var(--ink)', 3, 'stroke-dasharray="7 6"') +
+    phone(shown, rotated * side, 'var(--paint)', 3) +
+    label(challenge.distance, 0, 'start', 'var(--ink)', formatInches(challenge.distance), `${challenge.angle}° ${challenge.side}`) +
+    label(shown, width, 'end', 'var(--paint)', formatInches(slid), turnText);
+  $('reveal-map').setAttribute('aria-label',
+    `Seen from above. Target ${formatInches(challenge.distance)} and ${challenge.angle}° ${challenge.side}. You slid the phone ${formatInches(slid)} and rotated it ${turnText}.`);
+}
+
 /* ------------------------------------------------------------------ screens */
 
 let screen = '';
-let round = null;      // what's on screen: { practice, date, challenge }
+let round = null;      // what's on screen: { mode, practice, date, challenge }
 let walk = null;       // the walk in progress: { beginAt, voided }
 
 function show(name) {
@@ -620,14 +958,19 @@ function setTitle(id) {
 }
 
 function showChallenge() {
-  const { practice, challenge, date } = round;
+  const { mode, practice, challenge, date } = round, tabletop = mode === 'tabletop';
   stopMotion();
   loadGame();
-  const played = practice ? null : playedOn(date);
+  const played = practice ? null : playedOn(date, mode);
 
   setTitle('home-title');
-  $('steps').innerHTML = challengeSteps(challenge).map(s => `<li>${s}</li>`).join('');
+  $('steps').innerHTML = challengeSteps(challenge, mode).map(s => `<li>${s}</li>`).join('');
   document.querySelectorAll('[data-units]').forEach(b => b.setAttribute('aria-pressed', b.dataset.units === units));
+
+  document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === mode));
+  $('modes').hidden = practice;
+  $('experimental').hidden = !tabletop;
+  $('units').hidden = $('stride').hidden = tabletop;    // Tabletop is always in inches and needs no stride
 
   $('home-streak').textContent = practice ? 'Practice never changes your streak or score.' : formatStreak(streakOn(date));
   $('played').hidden = !played;
@@ -647,12 +990,12 @@ function showChallenge() {
 
 function showHome() {
   const date = todayKey();
-  round = { practice: false, date, challenge: dailyChallenge(date) };
+  round = { mode, practice: false, date, challenge: dailyChallenge(date, mode) };
   showChallenge();
 }
 
 function showPractice() {
-  round = { practice: true, date: todayKey(), challenge: practiceChallenge() };
+  round = { mode, practice: true, date: todayKey(), challenge: practiceChallenge(mode) };
   showChallenge();
 }
 
@@ -660,6 +1003,7 @@ function showPractice() {
 
 let readings = [];                      // everything since the current recording began
 let gotReading = () => {};
+let headings = [], lastHeading = null;  // deviceorientation's alpha, for Tabletop: { t, alpha }
 let compass = null;                     // { start, last, turned } in degrees, clockwise
 let gpsFixes = [], gpsWatch = null;
 
@@ -675,8 +1019,14 @@ function onMotion(e) {
   }
 }
 
-// Compass heading, which only iPhone provides. A sanity check for the sensor log, never used for the score.
+// Alpha is Tabletop's rotation. The latest value is kept even before START, because browsers
+// send nothing while the phone lies still, and it is then the starting direction.
+// Compass heading, which only iPhone provides, is a sanity check for the sensor log, never used for the score.
 function onOrientation(e) {
+  if (isNumber(e.alpha)) {
+    lastHeading = { t: e.timeStamp, alpha: e.alpha };
+    if (screen === 'walking') headings.push(lastHeading);
+  }
   const heading = e.webkitCompassHeading;
   if (screen !== 'walking' || !isNumber(heading) || heading < 0) return;
   if (!compass) compass = { last: heading, turned: 0 };
@@ -689,7 +1039,8 @@ function onOrientation(e) {
 // Resolves to '' when readings are arriving, or to a message that says what is wrong.
 async function startMotion() {
   stopMotion();
-  if (DEBUG) return { denied: motionDenied(), none: noSensors() }[params.get('fail')] || '';
+  lastHeading = null;
+  if (SIMULATED) return { denied: motionDenied(), none: noSensors() }[params.get('fail')] || '';
   if (!window.isSecureContext) return 'Motion sensors only work over HTTPS. Open this page from a secure address.';
   if (!window.DeviceMotionEvent) return noSensors();
 
@@ -714,7 +1065,7 @@ function stopMotion() {
 
 const isPhone = () => window.matchMedia('(pointer: coarse)').matches;
 const motionDenied = () => !isPhone() ? noSensors()
-  : 'Motion access is off, so Blindstride can’t measure your walk. On iPhone, close Safari completely, open this page again and choose Allow. On Android, open the site settings from the address bar and allow Motion sensors. Then try again.';
+  : `Motion access is off, so Blindstride can’t measure your ${round.mode === 'tabletop' ? 'slide' : 'walk'}. On iPhone, close Safari completely, open this page again and choose Allow. On Android, open the site settings from the address bar and allow Motion sensors. Then try again.`;
 const noSensors = () => isPhone()
   ? 'No motion readings from this device. Blindstride needs a phone with a gyroscope. If this is one, allow Motion sensors for this site in your browser’s settings, then try again.'
   : 'Blindstride needs a phone. This device has no motion sensors, so open this page on your phone to play.';
@@ -723,7 +1074,7 @@ const noSensors = () => isPhone()
 // their location would be a second prompt for something that never affects the score.
 async function startGps() {
   gpsFixes = [];
-  if (DEBUG || !navigator.geolocation) return;
+  if (DEBUG || round.mode === 'tabletop' || !navigator.geolocation) return;
   if (!LOG) {
     try {
       if ((await navigator.permissions.query({ name: 'geolocation' })).state !== 'granted') return;
@@ -791,7 +1142,7 @@ async function startCalibrationWalk() {
   readings = [];
   const beginAt = performance.now();
   calibrating = { beginAt };
-  if (DEBUG) readings = simulateReadings({ beginAt, steps: Math.round(CALIBRATION_METERS / 0.7), turn: 0 }).readings;
+  if (SIMULATED) readings = simulateReadings({ beginAt, steps: Math.round(CALIBRATION_METERS / 0.7), turn: 0 }).readings;
   calibrating.timer = setInterval(() => { $('cal-steps').textContent = countSteps(performance.now()); }, 300);
   $('cal-steps').textContent = '0';
   calibrationView('walking');
@@ -800,7 +1151,7 @@ async function startCalibrationWalk() {
 
 function finishCalibrationWalk() {
   // The tap on Done shakes the phone, so the last moment doesn't count.
-  const steps = countSteps(DEBUG ? Infinity : performance.now() - 250);
+  const steps = countSteps(SIMULATED ? Infinity : performance.now() - 250);
   stopCalibrationWalk();
   if (!plausibleStride(CALIBRATION_METERS / steps)) {
     return calibrationView('menu', `Counted ${steps} ${steps === 1 ? 'step' : 'steps'}, which doesn’t fit a 10m walk. Hold the phone flat in front of you, walk normally and try again.`);
@@ -834,6 +1185,8 @@ function showMeasured(value, detail) {
 // Called from a tap, so that the browser can show its permission prompt.
 async function showReady() {
   setTitle('ready-title');
+  $('ready-walk').hidden = round.mode === 'tabletop';
+  $('ready-tabletop').hidden = round.mode !== 'tabletop';
   $('no-wakelock').hidden = 'wakeLock' in navigator;
   $('motion-status').className = 'dim';
   $('motion-status').textContent = 'Checking motion sensors. Choose Allow if asked.';
@@ -853,13 +1206,13 @@ async function showReady() {
     $('motion-retry').hidden = false;
     return;
   }
-  if (!stride) return showCalibrate(() => stride ? showReady() : showChallenge());
+  if (!stride && round.mode === 'walk') return showCalibrate(() => stride ? showReady() : showChallenge());
   $('motion-status').textContent = 'Motion sensors are ready.';
   $('begin').disabled = false;
   startGps();
 }
 
-/* ------------------------------------------------------------------ the walk */
+/* ------------------------------------------------------------------ the attempt (a walk or a slide) */
 
 let wakeLock = null;
 const needsAwake = () => screen === 'walking' || !!calibrating;
@@ -879,36 +1232,93 @@ function beginWalk() {
   readings = [];
   compass = null;
   walk = { beginAt: performance.now(), voided: false };
+  headings = lastHeading ? [{ ...lastHeading, t: walk.beginAt }] : [];
   show('walking');
+  if (SENSORS && round.mode === 'tabletop') startLive();
   keepAwake();
   // Hides the browser's own bars where allowed (Android). iPhone Safari may keep its bars.
   document.documentElement.requestFullscreen?.({ navigationUI: 'hide' })?.catch(() => {});
 }
 
+// The live readout of ?debug=sensors. It measures everything recorded so far, ten times a second.
+let liveTimer = 0;
+function startLive() {
+  $('live').textContent = '';
+  $('live').hidden = false;
+  liveTimer = setInterval(() => {
+    const used = readings.filter(r => r.t >= walk.beginAt);
+    if (!used.length) return;
+    const { yaw } = measureYaw(used, walk.beginAt), slide = measureSlide(used, yaw, walk.beginAt, Infinity);
+    $('live').textContent = [
+      `Forward accel  ${slide.accel.toFixed(2)} m/s²`,
+      `Velocity       ${(slide.velocity / METERS_PER_INCH).toFixed(1)} in/s`,
+      `Displacement   ${slide.inches.toFixed(1)} in`,
+      `Yaw            ${(orientationYaw(headings, walk.beginAt, Infinity) ?? yaw.at(-1)).toFixed(1)}°`
+    ].join('\n');
+  }, 100);
+}
+function stopLive() {
+  clearInterval(liveTimer);
+  $('live').hidden = true;
+}
+
+let lastTabletop = null;                // the recorded attempt, so that debug can measure it again
+
 function endWalk(pressAt) {
-  let record = { ...walk, challenge: round.challenge, readings, pressAt, stopAt: performance.now(), stride: stride.meters };
-  if (DEBUG) record = { ...record, ...simulateWalk(round.challenge) };
+  const tabletop = round.mode === 'tabletop';
+  let record = { ...walk, challenge: round.challenge, readings, headings, pressAt, stopAt: performance.now(), stride: stride?.meters };
+  if (SIMULATED) record = { ...record, ...(tabletop ? simulateSlide : simulateWalk)(round.challenge) };
+  stopLive();
   stopMotion();
   stopGps();
   allowSleep();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 
+  if (tabletop) {
+    lastTabletop = record;
+    const result = evaluateTabletop(record);
+    if (!round.practice) recordDaily(round.date, round.mode, result);
+    return showReveal(result);
+  }
   const result = evaluate(record);
   const checks = { compass: compass?.turned ?? null, gps: gpsDistance(gpsFixes) };
-  if (!round.practice) recordDaily(round.date, result, checks);
+  if (!round.practice) recordDaily(round.date, round.mode, result, checks);
   showReveal(result, checks);
 }
 
 // Press and hold anywhere for 500 ms. Lifting early cancels, so a tap does nothing.
 // Presses in the first second are ignored: the player is still standing at the start.
+// In Tabletop a hand may touch the screen while pushing the phone, so there the hold only counts
+// once the phone has stopped moving.
 let holdTimer = 0, holdPointer = null;
 const cancelHold = () => { clearTimeout(holdTimer); holdPointer = null; };
 $('walking').addEventListener('pointerdown', e => {
   const pressAt = performance.now();
   if (holdPointer !== null || e.button !== 0 || pressAt < walk.beginAt + BASELINE_MS) return;
   holdPointer = e.pointerId;
-  holdTimer = setTimeout(() => { cancelHold(); if (screen === 'walking') endWalk(pressAt); }, HOLD_MS);
+  const finish = () => {
+    const now = performance.now();
+    if (round.mode === 'tabletop' && now - pressAt < MAX_HOLD_WAIT && isMoving(now)) {
+      holdTimer = setTimeout(finish, 50);
+      return;
+    }
+    cancelHold();
+    // After a wait, the part of the press that counts is the last half second.
+    if (screen === 'walking') endWalk(now - pressAt < HOLD_MS + 50 ? pressAt : now - HOLD_MS);
+  };
+  holdTimer = setTimeout(finish, HOLD_MS);
 });
+// Whether the phone moved in the last 0.3 s. The press itself jolts it, and that is over by then.
+function isMoving(now) {
+  const recent = readings.filter(r => r.t > now - 300);
+  if (recent.length < 2) return false;
+  const average = list => [0, 1, 2].map(axis => mean(list.map(r => r.a[axis])));
+  const apart = (a, b) => Math.hypot(...a.map((v, axis) => v - b[axis]));
+  // Shaking shows as change within the 0.3 s, and a steady push as a difference from standing still.
+  const middle = average(recent), rest = readings.filter(r => r.t >= walk.beginAt + TAP_MS && r.t <= walk.beginAt + BASELINE_MS);
+  const shake = Math.sqrt(mean(recent.map(r => apart(r.a, middle) ** 2)));
+  return shake > 2 * STILL_ACCEL || (rest.length > 0 && apart(middle, average(rest)) > 3 * STILL_ACCEL) || mean(recent.map(r => Math.hypot(...r.g))) > 2 * STILL_TURN;
+}
 for (const type of ['pointerup', 'pointercancel']) {
   window.addEventListener(type, e => { if (e.pointerId === holdPointer) cancelHold(); });
 }
@@ -942,7 +1352,9 @@ function showReveal(result, checks) {
   $('reveal-points').textContent = scored ? points : '';
   $('reveal-breakdown').textContent = scored ? `points: ${parts[0]} for distance, ${parts[1]} for rotation` : '';
   $('reveal-points').hidden = $('reveal-breakdown').hidden = !scored;
-  const note = failed ? `Your phone stopped sending motion readings during the walk.${round.practice ? '' : ' Today’s attempt is still yours.'}`
+  const tabletop = round.mode === 'tabletop';
+  const note = failed ? `Your phone stopped sending motion readings during the ${tabletop ? 'attempt' : 'walk'}.${round.practice ? '' : ' Today’s attempt is still yours.'}`
+    : tabletop ? tabletopNote(result)
     : scored && result.steps === 0 ? 'No steps detected — check calibration.' : '';
   $('reveal-note').textContent = note;
   $('reveal-note').hidden = !note;
@@ -950,7 +1362,16 @@ function showReveal(result, checks) {
   $('reveal-streak').textContent = round.practice ? 'Practice never changes your streak or score.' : formatStreak(streakOn(round.date));
 
   $('reveal-log').hidden = failed || !(LOG || DEBUG);
-  if (!failed) {
+  $('tuning').hidden = failed || !tabletop || !DEBUG;
+  $('slide-calibration').value = slideCalibration;
+  if (!failed && tabletop) {
+    $('reveal-log').textContent = [
+      `Slide      ${result.slid.toFixed(2)}in (calibration ${slideCalibration})`,
+      `Alpha      ${result.alphaYaw === null ? 'none' : result.alphaYaw.toFixed(1) + '°'}${result.useAlpha ? ' (used)' : ''}`,
+      `Gyroscope  ${result.gyroYaw.toFixed(1)}°${result.useAlpha ? '' : ' (used)'}`,
+      `Drift      ${result.drift.toFixed(2)}°/s removed`
+    ].join('\n');
+  } else if (!failed) {
     const right = result.rotated * (round.challenge.side === 'right' ? 1 : -1);
     const signed = degrees => `${Math.abs(degrees).toFixed(1)}° ${degrees < 0 ? 'left' : 'right'}`;
     $('reveal-log').textContent = [
@@ -962,14 +1383,24 @@ function showReveal(result, checks) {
     ].join('\n');
   }
 
-  shareText = `${round.practice ? 'Blindstride practice' : `Blindstride #${courseNumber(round.date)}`} 🧭 ${scored ? `${formatErrors(result)} · ${points} pts` : ''}`;
+  shareText = `${round.practice ? 'Blindstride practice' : `Blindstride #${courseNumber(round.date)}`} 🧭 ${tabletop ? 'Tabletop · ' : ''}${scored ? `${formatErrors(result)} · ${points} pts` : ''}`;
   $('share').hidden = !scored;
   $('share').textContent = 'SHARE';
   $('share-status').hidden = true;
   $('retry').hidden = !failed;
   $('again').hidden = !round.practice;
   show('reveal');
-  if (!failed) drawReveal(result);
+  $('reveal-map').setAttribute('viewBox', tabletop ? '0 0 340 320' : '0 0 340 236');
+  $('key-start').hidden = !tabletop;
+  if (!failed) (tabletop ? drawTabletopReveal : drawReveal)(result);
+}
+
+function tabletopNote({ moved, doubtful, lifted }) {
+  const notes = [];
+  if (!moved) notes.push('No slide detected.');
+  if (doubtful) notes.push('Measurement may be off.');
+  if (lifted) notes.push('The phone was lifted or tilted. Keep it flat on the table.');
+  return notes.join(' ');
 }
 
 async function share() {
@@ -1032,12 +1463,40 @@ function simulateWalk({ distance, side, angle }) {
   return { ...simulateReadings({ beginAt: walk.beginAt, steps, turn }), stride: usedStride };
 }
 
+// A whole Tabletop attempt that misses by `derr` inches and `aerr` degrees: still 1.5 s, slide,
+// still 0.8 s, rotate, still 1 s. It goes through the real measuring code, sensor noise included,
+// so the result lands near those numbers but not exactly on them.
+function simulateSlide({ distance, side, angle }) {
+  const beginAt = walk.beginAt, meters = (distance + setting('derr', -0.6)) * METERS_PER_INCH;
+  const turn = (angle + setting('aerr', 4)) * (side === 'right' ? 1 : -1) * (params.get('wrong') === '1' ? -1 : 1);
+  const slideMs = 1200, turnAt = 1500 + slideMs + 800, turnMs = Math.max(Math.abs(turn) / 60 * 1000, 1), total = turnAt + turnMs + 1000;
+  const drift = setting('bias', 0), lifted = params.get('lift') === '1';
+  const shake = size => (Math.random() - 0.5) * size;
+  const list = [], turns = [];
+  for (let t = 0; t <= total; t += 1000 / 60) {
+    // The smoothest way to move a distance d in time T, at p = t/T, has acceleration
+    // d/T² · (60p - 180p² + 120p³): speed up, then slow down, and end at rest.
+    const p = (t - 1500) / slideMs, sliding = p > 0 && p < 1, seconds = slideMs / 1000;
+    const push = sliding ? meters / seconds ** 2 * (60 * p - 180 * p ** 2 + 120 * p ** 3) : 0;
+    const q = Math.max(0, Math.min(1, (t - turnAt) / turnMs)), turning = q > 0 && q < 1;
+    const tilt = lifted ? 40 * Math.sin(Math.PI * q) : 0, tiltRate = lifted && turning ? 40 * Math.PI * Math.cos(Math.PI * q) / turnMs * 1000 : 0;
+    const up = [0, Math.sin(rad(tilt)), Math.cos(rad(tilt))], rate = turning ? turn / turnMs * 1000 : 0;
+    list.push({
+      t: beginAt + t,
+      a: up.map((v, axis) => v * 9.81 + (axis === 1 ? push : 0) + shake(sliding ? 0.3 : 0.06)),
+      g: up.map((v, axis) => -v * rate + (axis === 0 ? tiltRate : 0) + (axis === 2 ? -drift : 0) + shake(0.1))
+    });
+    turns.push({ t: beginAt + t, alpha: (720 + 10 - turn * q) % 360 });  // starts near 0° to cross it
+  }
+  return { readings: list, headings: turns, pressAt: beginAt + total - HOLD_MS, stopAt: beginAt + total };
+}
+
 /* ------------------------------------------------------------------ start up */
 
 $('start').onclick = () => {
   if (!round.practice && round.date !== todayKey()) return showHome();   // left open past midnight
   loadGame();
-  if (!round.practice && playedOn(round.date)) return showHome();        // played in another tab
+  if (!round.practice && playedOn(round.date, round.mode)) return showHome();        // played in another tab
   showReady();
 };
 $('practice').onclick = $('practice-new').onclick = $('again').onclick = showPractice;
@@ -1054,6 +1513,17 @@ $('cal-height').onsubmit = useHeight;
 $('cal-save').onclick = () => { saveStride(measured); afterCalibration(); };
 $('cal-cancel').onclick = () => { stopCalibrationWalk(); afterCalibration(); };
 
+document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => {
+  setMode(b.dataset.mode);
+  showHome();
+  b.focus({ preventScroll: true });
+});
+$('slide-calibration').onchange = e => {  // debug only: measure the same attempt again
+  const value = Number(e.target.value);
+  if (value > 0) slideCalibration = value;
+  showReveal(evaluateTabletop(lastTabletop));
+};
+
 document.querySelectorAll('[data-units]').forEach(b => b.onclick = () => {
   units = b.dataset.units;
   writeStore('blindstride.units', units);
@@ -1062,8 +1532,9 @@ document.querySelectorAll('[data-units]').forEach(b => b.onclick = () => {
 
 if (!window.isSecureContext) console.info('Blindstride: motion sensors need HTTPS. Add ?debug=1 to try the game without them.');
 if (DEBUG) {
-  window.blindstride = { mulberry32, dailyChallenge, generateChallenge, courseNumber, measureYaw, detectSteps, evaluate, distancePoints, anglePoints };
-  console.info('Blindstride debug mode: motion is simulated and results are not saved.');
+  window.blindstride = { mulberry32, dailyChallenge, generateChallenge, courseNumber, measureYaw, detectSteps, evaluate, distancePoints, anglePoints,
+    measureSlide, rotationStart, orientationYaw, evaluateTabletop, slidePoints };
+  console.info(`Blindstride debug mode: ${SIMULATED ? 'motion is simulated' : 'motion comes from the real sensors'} and results are not saved.`);
 }
 loadStride();
 showHome();
