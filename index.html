@@ -1,12 +1,16 @@
 <!DOCTYPE html>
 <!--
-BLINDSTRIDE v0.5: a daily game of distance and rotation. One file, no build step, no dependencies.
+BLINDSTRIDE v0.6: a daily game of distance and rotation. One file, no build step, no dependencies.
 
   TABLETOP   slide the phone along a table, then rotate it. Distance comes from the
              accelerometer (experimental; see SLIDE in the sensor math section).
              This is the default until the player chooses Walk.
   WALK       walk a distance, then rotate the phone. Distance is steps × stride.
   Each mode has its own daily challenge. Playing either one keeps the streak.
+  LEADERBOARD  one global board per mode. Playing never needs a name; posting a score does.
+             It runs on Supabase, set up by supabase/schema.sql. The game's own analytics go
+             to PostHog. Fill in the three constants under "leaderboard and analytics" to turn
+             them on. Left empty, the game works without them.
 
 HOW TO RUN
   Browsers only share motion sensors on a secure page, so serve this file over HTTPS:
@@ -17,7 +21,8 @@ HOW TO RUN
 
 DEBUG MODE (test the reveal and scoring at a desk)
   Add ?debug=1 to the address. Steps and rotation are simulated as raw sensor readings
-  and go through the real measuring code. Results and stride are never saved.
+  and go through the real measuring code. Results and stride are never saved, and nothing is
+  posted to the leaderboard or counted in the analytics.
   Tap START, then BEGIN, then press and hold the black screen for half a second (from one
   second after BEGIN). Optional settings, for example ?debug=1&mode=walk&derr=1.2&aerr=-15:
     mode=walk     open in this mode, or mode=tabletop (or tap the toggle)
@@ -174,9 +179,28 @@ SENSOR LOG (check the sensors on a real walk)
   #flash { position: fixed; inset: 0; background: var(--accent); opacity: 0; pointer-events: none; animation: flash 450ms ease-out; }
   @keyframes flash { from { opacity: .6; } }
 
+  /* The leaderboard. Rows, placeholders and messages keep the same sizes, so loading never moves anything. */
+  #board { gap: 12px; }
+  #board-body { flex: 1; min-height: 336px; }
+  #board-list { list-style: none; padding: 0; }
+  .row { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr) auto; gap: 0 8px; align-items: center; min-height: 56px; border-bottom: 1px solid var(--track); }
+  .row .rank { color: var(--dim); }
+  .row .name { font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .detail { color: var(--dim); font-size: .8125rem; line-height: 1.3; }
+  .row .points { font-size: 1.375rem; font-weight: 700; letter-spacing: -.03em; }
+  .row.you .name, .row.you .points { color: var(--accent); }
+  .row.waiting > * { height: 14px; border-radius: 4px; background: var(--track); animation: wait 1s ease-in-out infinite alternate; }
+  .row.waiting .rank { width: 18px; } .row.waiting .who { width: 60%; } .row.waiting .points { width: 44px; }
+  @keyframes wait { to { opacity: .4; } }
+  #board-message { padding: 20px 0; display: grid; gap: 16px; justify-items: start; }
+  #board-you { position: sticky; bottom: 0; background: var(--bg); padding-bottom: env(safe-area-inset-bottom); display: grid; gap: 8px; }
+  #board-you .row { grid-template-columns: minmax(0, 1fr) auto; border: 0; border-top: 1px solid var(--line); }
+  #board-name { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .actions .pair button { padding: 0 8px; }
+
   @media (max-height: 620px) { .screen { gap: 12px; } .today { margin-top: 0; } .actions { gap: 8px; } .how { gap: 12px; margin-top: 0; } }
   @media (prefers-reduced-motion: reduce) {
-    .screen, #flash { animation: none; }
+    .screen, #flash, .row.waiting > * { animation: none; }
     button { transition: none; }
     button:active { transform: none; }
   }
@@ -228,7 +252,10 @@ SENSOR LOG (check the sensors on a real walk)
     <button type="button" class="main" id="start">START</button>
     <button type="button" class="main" id="home-share">SHARE</button>
     <p id="home-share-status" role="status"></p>
-    <button type="button" id="practice">PRACTICE</button>
+    <div class="pair" id="home-more">
+      <button type="button" id="practice">PRACTICE</button>
+      <button type="button" id="home-board">LEADERBOARD</button>
+    </div>
     <button type="button" id="practice-new">NEW CHALLENGE</button>
     <footer>
       <div class="units" id="units" role="group" aria-label="Units">
@@ -237,7 +264,7 @@ SENSOR LOG (check the sensors on a real walk)
       </div>
       <button type="button" class="link" id="calibrate-open"></button>
       <p id="experimental">Experimental tracking</p>
-      <p class="version">v0.5</p>
+      <p class="version">v0.6</p>
     </footer>
   </div>
 </main>
@@ -330,6 +357,10 @@ SENSOR LOG (check the sensors on a real walk)
   </div>
   <svg id="reveal-map" viewBox="0 0 340 230" role="img"></svg>
   <p id="reveal-breakdown" class="dim small"></p>
+  <div id="posting" hidden>
+    <p id="post-status" role="status"></p>
+    <p id="percentile" class="dim"></p>
+  </div>
   <pre id="reveal-log" class="dim" hidden></pre>
   <label id="tuning" class="tuning" hidden>Slide calibration <input id="slide-calibration" type="number" inputmode="decimal" min="0.1" max="5" step="0.01"></label>
   <div class="actions">
@@ -337,8 +368,51 @@ SENSOR LOG (check the sensors on a real walk)
     <button type="button" class="main" id="again">PLAY AGAIN</button>
     <button type="button" id="share">SHARE</button>
     <p id="share-status" role="status"></p>
+    <button type="button" id="reveal-board">SEE TODAY’S BOARD</button>
     <button type="button" id="reveal-home">DONE</button>
   </div>
+</main>
+
+<!-- LEADERBOARD: opens from Home and from the reveal -->
+<main class="screen" id="board" hidden>
+  <header>
+    <h1 id="board-title" tabindex="-1">Leaderboard</h1>
+    <button type="button" class="link" id="board-back">← Back</button>
+  </header>
+  <div class="modes" role="group" aria-label="Period">
+    <button type="button" data-tab="today">TODAY</button>
+    <button type="button" data-tab="all-time">ALL-TIME</button>
+  </div>
+  <div class="modes" role="group" aria-label="Game mode">
+    <button type="button" data-board="tabletop">TABLETOP</button>
+    <button type="button" data-board="walk">WALK</button>
+  </div>
+  <div id="board-body">
+    <ol id="board-list"></ol>
+    <div id="board-message" hidden>
+      <p id="board-text" role="status"></p>
+      <button type="button" id="board-retry">TRY AGAIN</button>
+    </div>
+  </div>
+  <div id="board-you">
+    <div class="row you" id="board-own" hidden></div>
+    <button type="button" class="main" id="board-post" hidden></button>
+    <button type="button" class="link small" id="board-name" hidden></button>
+  </div>
+</main>
+
+<!-- DISPLAY NAME: opens before the first post, and from "You: name" on the leaderboard -->
+<main class="screen" id="name" hidden>
+  <header>
+    <h1 id="name-title" tabindex="-1">Your name</h1>
+    <button type="button" class="link" id="name-back">← Back</button>
+  </header>
+  <form id="name-form" novalidate>
+    <label>Shown to everyone on the leaderboard
+      <input id="name-input" type="text" maxlength="20" autocomplete="nickname" autocapitalize="words" spellcheck="false" enterkeyhint="done" aria-describedby="name-error"></label>
+    <p id="name-error" class="warn" role="alert"></p>
+    <button type="submit" class="main" id="name-save"></button>
+  </form>
 </main>
 <div id="flash" hidden></div>
 
@@ -855,7 +929,11 @@ function evaluate({ challenge, readings, beginAt, pressAt, stopAt, stride, voide
                         Entries without `format` are from the first version of the game.
    blindstride.stride = { meters, source: "walk" | "height" }
    blindstride.mode   = "walk" | "tabletop"          only once the player has tapped the toggle
-   blindstride.units  = "m" | "ft"                                                       */
+   blindstride.units  = "m" | "ft"
+   blindstride.playerId      a random ID, public on the leaderboard
+   blindstride.playerSecret  a random secret that proves the ID is ours; only sent when posting
+   blindstride.displayName   only once the player has chosen one
+   blindstride.pendingPosts  scores that haven't reached the leaderboard yet                 */
 
 const emptyGame = () => ({ last: null, tabletop: null, streak: { count: 0, date: null }, history: [] });
 let game = emptyGame();
@@ -922,6 +1000,119 @@ function loadStride() {
 function saveStride(value) {
   stride = value;
   if (!DEBUG) writeStore('blindstride.stride', JSON.stringify(value));
+}
+
+/* ------------------------------------------------------------------ leaderboard and analytics */
+
+// All three are public by design. Never put a Supabase secret or service-role key here.
+const SUPABASE_URL = 'https://dxrwjzabdjovdngubrhu.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_OpP1j-MUte7e4cuLO0njeA_HesiqqIc';
+const POSTHOG_KEY = 'phc_DeVZTWMtzWg3eVNBh8YqWE8nXvHg5ENkKbsx6fRTcdRB';
+const POSTHOG_HOST = 'https://us.i.posthog.com';
+
+const BOARD_ON = !!(SUPABASE_URL && SUPABASE_KEY);
+const PERCENTILE_MIN = 20;              // players on today's board before "Better than" means anything
+
+// TODO (later version): an optional email link to bring the same player back on another device.
+// For now, clearing the browser's storage makes a new player.
+const player = {
+  id: readStore('blindstride.playerId'), secret: readStore('blindstride.playerSecret'),
+  name: readStore('blindstride.displayName') || ''
+};
+function ensurePlayer() {
+  if (player.id && player.secret) return;
+  player.id = crypto.randomUUID();
+  player.secret = crypto.randomUUID();  // the ID alone is public, so it can't prove who is posting
+  writeStore('blindstride.playerId', player.id);
+  writeStore('blindstride.playerSecret', player.secret);
+}
+function setName(name) {
+  player.name = name;
+  writeStore('blindstride.displayName', name);
+}
+
+const mayTrack = POSTHOG_KEY && !DEBUG && window.isSecureContext && navigator.doNotTrack !== '1' && !navigator.globalPrivacyControl;
+// Sends one event. No library, cookies or page addresses, and never the display name.
+function track(event, properties = {}) {
+  if (!mayTrack) return;
+  try {
+    ensurePlayer();
+    fetch(`${POSTHOG_HOST}/i/v0/e/`, {
+      method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: POSTHOG_KEY, event, distinct_id: player.id, timestamp: new Date().toISOString(),
+        properties: { ...properties, $process_person_profile: false, $geoip_disable: true }
+      })
+    }).catch(() => {});
+  } catch { /* analytics must never get in the way of the game */ }
+}
+const resultProperties = ({ distanceError, angleError, points }, mode) =>
+  ({ mode, points, distance_error: Number(distanceError.toFixed(2)), angle_error: Number(angleError.toFixed(1)) });
+
+// Calls a function from supabase/schema.sql. Throws { status, message }; status 0 means unreachable.
+async function callBoard(name, args) {
+  let response, body;
+  try {
+    response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${name}`, {
+      method: 'POST', headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify(args), signal: AbortSignal.timeout?.(10000)
+    });
+    const text = await response.text();
+    body = text ? JSON.parse(text) : null;
+  } catch { throw { status: response && !response.ok ? response.status : 0 }; }
+  if (!response.ok) throw { status: response.status, message: body?.message };
+  return body;
+}
+const readBoard = (tab, mode, date) => tab === 'today'
+  ? callBoard('board_today', { p_date: date, p_mode: mode, p_player_id: player.id })
+  : callBoard('board_all_time', { p_mode: mode, p_player_id: player.id });
+
+/* Every score goes through this list, so one that can't be sent waits here until it can.
+   Outcomes, by "date mode":
+     posted   it's on the board            already   a different score was there first
+     later    no connection, will retry    name      the name was refused, so ask for another
+     refused  the server won't take it                                                       */
+let pending = [];
+try { pending = JSON.parse(readStore('blindstride.pendingPosts')) || []; } catch { /* unreadable: nothing waiting */ }
+const savePending = () => writeStore('blindstride.pendingPosts', JSON.stringify(pending));
+const outcomes = {};
+const postKey = ({ date, mode }) => `${date} ${mode}`;
+
+function queuePost(date, mode, { points, distanceError, angleError }) {
+  const within = (value, limit, digits) => Number(Math.max(-limit, Math.min(limit, value)).toFixed(digits));
+  // The board takes errors up to these limits. Beyond them the points are close to 0 anyway.
+  const post = { date, mode, points, distance_error: within(distanceError, 30, 2), angle_error: within(angleError, 200, 1) };
+  if (!pending.some(p => postKey(p) === postKey(post))) pending.push(post);
+  savePending();
+}
+
+let sending = null;
+const sendPending = () => sending ??= sendAll().finally(() => { sending = null; });
+async function sendAll() {
+  while (BOARD_ON && !DEBUG && player.name && pending.length) {
+    const post = pending[0], outcome = await sendPost(post);
+    outcomes[postKey(post)] = outcome;
+    if (outcome === 'later') return;
+    if (outcome === 'name') return setName('');
+    pending = pending.filter(p => p !== post);
+    savePending();
+  }
+}
+async function sendPost(post) {
+  if (Math.abs(dayIndex(post.date) - dayIndex(todayKey())) > 1) return 'refused';    // too old for the server
+  ensurePlayer();
+  try {
+    await callBoard('post_score', {
+      p_player_id: player.id, p_secret: player.secret, p_name: player.name, p_date: post.date, p_mode: post.mode,
+      p_points: post.points, p_distance_error: post.distance_error, p_angle_error: post.angle_error
+    });
+    track('score_posted', { mode: post.mode, points: post.points });
+    return 'posted';
+  } catch ({ status, message }) {
+    if (status === 409) return 'already';
+    if (message === 'bad_name') return 'name';
+    return status === 0 || status === 408 || status === 429 || status >= 500 ? 'later' : 'refused';
+  }
 }
 
 /* ------------------------------------------------------------------ wording */
@@ -1014,7 +1205,7 @@ let walk = null;       // the walk in progress: { beginAt, voided, locked }
 
 function show(name) {
   screen = name;
-  for (const id of ['home', 'calibrate', 'ready', 'walking', 'reveal']) $(id).hidden = id !== name;
+  for (const id of ['home', 'calibrate', 'ready', 'walking', 'reveal', 'board', 'name']) $(id).hidden = id !== name;
   document.documentElement.classList.toggle('dark', name === 'walking');
   document.querySelector('meta[name="theme-color"]').content = name === 'walking' ? '#000000' : '#0a0a0b';
   $('flash').hidden = true;
@@ -1060,7 +1251,9 @@ function showChallenge() {
 
   $('start').hidden = !!played;
   $('home-share').hidden = !scored;
-  $('practice').hidden = practice;
+  $('home-more').hidden = practice;
+  $('home-board').hidden = !BOARD_ON;
+  $('home-more').classList.toggle('pair', BOARD_ON);
   $('practice-new').hidden = !practice;
 
   document.querySelectorAll('[data-units]').forEach(b => b.setAttribute('aria-pressed', b.dataset.units === units));
@@ -1320,6 +1513,7 @@ function beginWalk() {
   readings = [];
   compass = null;
   walk = { beginAt: performance.now(), voided: false, locked: false };
+  track(round.practice ? 'practice_started' : 'daily_started', { mode: round.mode });
   $('hold').className = '';
   headings = lastHeading ? [{ ...lastHeading, t: walk.beginAt }] : [];
   show('walking');
@@ -1367,12 +1561,21 @@ function endWalk(pressAt, stopAt) {
     lastTabletop = record;
     const result = evaluateTabletop(record);
     if (!round.practice) recordDaily(round.date, round.mode, result);
-    return showReveal(result);
+    showReveal(result);
+    return finished(result);
   }
   const result = evaluate(record);
   const checks = { compass: compass?.turned ?? null, gps: gpsDistance(gpsFixes) };
   if (!round.practice) recordDaily(round.date, round.mode, result, checks);
   showReveal(result, checks);
+  finished(result);
+}
+
+function finished(result) {
+  if (result.status !== 'scored') return;
+  if (round.practice) return track('practice_finished', { mode: round.mode });
+  track('daily_finished', resultProperties(result, round.mode));
+  if (BOARD_ON && !DEBUG) startPosting(result);
 }
 
 // Press and hold anywhere for 500 ms. Lifting early cancels, so a tap does nothing.
@@ -1482,6 +1685,8 @@ function showReveal(result, checks) {
   $('share').classList.toggle('main', !round.practice);     // in practice, PLAY AGAIN is the main button
   $('retry').hidden = !failed;
   $('again').hidden = !round.practice || failed;
+  posting = null;                       // startPosting shows these again after a scored daily
+  $('posting').hidden = $('reveal-board').hidden = true;
   show('reveal');
   if (!failed) drawReveal({ ...result, mode: round.mode });
   $('flash').hidden = !(scored && points >= 900);
@@ -1514,6 +1719,7 @@ async function share(id) {
   const data = { title: 'Blindstride', text: shareText, url: 'https://www.blindstride.com/' };
   if (isPhone() && navigator.share && (!navigator.canShare || navigator.canShare(data))) {
     sharing = true;
+    track('share_clicked', { mode: round.mode, method: 'native' });
     try {
       await navigator.share(data);
       return;
@@ -1523,6 +1729,7 @@ async function share(id) {
       sharing = false;
     }
   }
+  track('share_clicked', { mode: round.mode, method: 'clipboard' });
   await copyShare(id);
 }
 
@@ -1550,6 +1757,195 @@ async function copyShare(id) {
     status.className = 'share-text dim small';
     status.textContent = shareText;     // select it by hand
   }
+}
+
+/* ------------------------------------------------------------------ posting from the reveal */
+
+let posting = null;                     // the scored daily on the reveal: { date, mode, result }
+
+// With a name, the score posts by itself. Without one, the button asks for it first.
+function startPosting(result) {
+  posting = { date: round.date, mode: round.mode, result };
+  if (player.name) sendPosting();
+  else showPosting();
+}
+
+async function sendPosting() {
+  const mine = posting;
+  queuePost(mine.date, mine.mode, mine.result);
+  showPosting('Posting…');
+  await sendPending();
+  // A send that was already under way may have ended before this score joined the list.
+  if (!outcomes[postKey(mine)] && player.name) await sendPending();
+  const outcome = outcomes[postKey(mine)];
+  if (mine !== posting) return outcome;
+  if (outcome === 'later') showPosting('Couldn’t reach the leaderboard. Your score is saved and will post when you’re back online.');
+  else if (outcome === 'name') showPosting('That name isn’t allowed. Choose another to post.');
+  else if (outcome === 'refused') showPosting('The leaderboard didn’t accept this score.');
+  else {
+    showPosting('Posted');
+    const board = await readBoard('today', mine.mode, mine.date).catch(() => null);
+    if (mine !== posting || !board?.you) return outcome;
+    const { rank, points } = board.you;
+    // After a lost connection the same score may already be there. That's simply posted.
+    const other = outcome === 'already' && points !== mine.result.points;
+    showPosting(other ? `You already posted ${points} today · #${rank}` : `Posted · #${rank} today`, other ? '' : percentile(board));
+  }
+  return outcome;
+}
+
+function percentile({ total, beaten }) {
+  const percent = Math.floor(100 * beaten / (total - 1));
+  return total >= PERCENTILE_MIN && percent > 0 ? `Better than ${percent}% of players today.` : '';
+}
+
+function showPosting(status = '', better = '') {
+  $('post-status').textContent = status;
+  $('percentile').textContent = better;
+  $('posting').hidden = !status;
+  $('reveal-board').textContent = player.name ? 'SEE TODAY’S BOARD' : 'POST TO LEADERBOARD';
+  $('reveal-board').hidden = false;
+}
+
+/* ------------------------------------------------------------------ display name */
+
+let naming = null;                      // { save, back }: what Save does, and where Back and Save lead
+
+function showName({ title, button, save, back }) {
+  naming = { save, back };
+  $('name-title').textContent = title;
+  $('name-save').textContent = button;
+  $('name-save').disabled = false;
+  $('name-input').value = player.name;
+  $('name-error').textContent = '';
+  show('name');
+  $('name-input').focus({ preventScroll: true });
+}
+
+async function submitName(e) {
+  e.preventDefault();
+  if ($('name-save').disabled) return;
+  const name = $('name-input').value.normalize('NFC').replace(/\s+/g, ' ').trim(), length = [...name].length;
+  $('name-error').textContent = '';
+  if (length < 2 || length > 20) return void ($('name-error').textContent = 'Use 2 to 20 characters.');
+  const mine = naming;
+  $('name-save').disabled = true;
+  const problem = await mine.save(name);
+  if (mine !== naming || screen !== 'name') return;       // went back while we were saving
+  $('name-save').disabled = false;
+  if (problem) $('name-error').textContent = problem;
+  else mine.back();
+}
+const NAME_REFUSED = 'That name isn’t allowed. Try another.';
+
+// The first post. The name is checked by the server together with the score.
+async function postWithName(name, send) {
+  setName(name);
+  const outcome = await send();
+  if (outcome === 'name') return NAME_REFUSED;
+  track('name_set');
+}
+
+async function rename(name) {
+  try {
+    ensurePlayer();
+    setName(await callBoard('set_display_name', { p_player_id: player.id, p_secret: player.secret, p_name: name }));
+    track('name_set');
+  } catch ({ message }) {
+    return message === 'bad_name' ? NAME_REFUSED : 'Couldn’t save your name. Check your connection and try again.';
+  }
+}
+
+/* ------------------------------------------------------------------ leaderboard */
+
+let boardTab = 'today', boardMode = 'tabletop';
+let boardBack = showHome;               // where Back leads
+let boardAsked = null;                  // the latest request, so that a slow older one is ignored
+
+function openBoard(back) {
+  boardBack = back;
+  boardTab = 'today';
+  boardMode = round.mode;
+  showBoard();
+}
+
+function showBoard() {
+  track('leaderboard_viewed', { tab: boardTab, mode: boardMode });
+  if (screen !== 'board') show('board');
+  loadBoard();
+}
+
+function boardRow(line, date) {
+  const row = document.createElement('li');
+  row.className = line.you ? 'row you' : 'row';
+  const add = (parent, tag, className, text) => {
+    const element = document.createElement(tag);
+    element.className = className;
+    element.textContent = text;         // names come from strangers, so never as HTML
+    parent.append(element);
+    return element;
+  };
+  add(row, 'span', 'rank', line.rank);
+  const who = add(row, 'div', 'who', '');
+  add(who, 'p', 'name', line.name);
+  add(who, 'p', 'detail', date ? formatErrors({
+    mode: boardMode, distanceError: line.distance_error, angleError: line.angle_error,
+    wrongWay: line.angle_error + dailyChallenge(date, boardMode).angle < -5
+  }) : `${line.days} ${line.days === 1 ? 'day' : 'days'} · best ${line.best}`);
+  add(row, 'span', 'points', line.points.toLocaleString('en-US'));
+  return row;
+}
+
+async function loadBoard() {
+  const asked = boardAsked = {}, date = boardTab === 'today' ? todayKey() : null, mode = boardMode;
+  document.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tab === boardTab));
+  document.querySelectorAll('[data-board]').forEach(b => b.setAttribute('aria-pressed', b.dataset.board === boardMode));
+  $('board-list').innerHTML = '<li class="row waiting"><span class="rank"></span><span class="who"></span><span class="points"></span></li>'.repeat(6);
+  $('board-list').setAttribute('aria-busy', 'true');
+  $('board-message').hidden = $('board-own').hidden = $('board-post').hidden = true;
+  $('board-name').textContent = `You: ${player.name} · Edit`;
+  $('board-name').hidden = !player.name || DEBUG;
+
+  let board = null;
+  await sendPending();                  // so that a score still waiting is on the board we're about to read
+  try { board = await readBoard(boardTab, mode, date); } catch { /* shown below */ }
+  if (asked !== boardAsked) return;
+  $('board-name').hidden = !player.name || DEBUG;           // the send may have found that the name is refused
+
+  $('board-list').removeAttribute('aria-busy');
+  $('board-list').replaceChildren(...(board ? board.rows.map(line => boardRow(line, date)) : []));
+  $('board-message').hidden = !!board?.rows.length;
+  $('board-text').textContent = !board ? 'Couldn’t load board' : date ? 'No scores yet today — be first.' : 'No scores yet — be first.';
+  $('board-retry').hidden = !!board;
+  if (!board) return;
+
+  if (board.you && !board.rows.some(line => line.you)) {
+    const row = boardRow(board.you, date);
+    row.querySelector('.rank').remove();
+    row.querySelector('.name').textContent = `You · #${board.you.rank}`;
+    $('board-own').replaceChildren(...row.childNodes);
+    $('board-own').hidden = false;
+  }
+  // Played today without posting, for example because there was no name yet.
+  loadGame();
+  const mine = date && !DEBUG && !board.you ? playedOn(date, mode) : null;
+  if (mine?.status !== 'scored') return;
+  $('board-post').textContent = `POST MY ${mine.points}`;
+  $('board-post').hidden = false;
+  $('board-post').onclick = () => {
+    const send = async () => {
+      queuePost(date, mode, mine);
+      await sendPending();
+      return outcomes[postKey({ date, mode })];
+    };
+    if (player.name) return send().then(loadBoard);
+    showName({ title: 'Your name', button: 'POST SCORE', save: name => postWithName(name, send), back: showBoardAgain });
+  };
+}
+
+function showBoardAgain() {
+  show('board');
+  loadBoard();
 }
 
 /* ------------------------------------------------------------------ debug simulation */
@@ -1633,6 +2029,23 @@ $('begin').onclick = beginWalk;
 $('motion-retry').onclick = $('retry').onclick = showReady;
 $('ready-cancel').onclick = () => { stopGps(); round.practice ? showChallenge() : showHome(); };
 $('share').onclick = () => share('share');
+$('home-board').onclick = () => openBoard(showHome);
+$('reveal-board').onclick = () => {
+  const back = () => show('reveal');
+  if (player.name) return openBoard(back);
+  showName({ title: 'Your name', button: 'POST SCORE', save: name => postWithName(name, sendPosting), back });
+};
+$('board-back').onclick = () => boardBack();
+$('board-retry').onclick = loadBoard;
+$('board-name').onclick = () => showName({ title: 'Your name', button: 'SAVE', save: rename, back: showBoardAgain });
+$('name-back').onclick = () => naming.back();
+$('name-form').onsubmit = submitName;
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { boardTab = b.dataset.tab; showBoard(); });
+document.querySelectorAll('[data-board]').forEach(b => b.onclick = () => { boardMode = b.dataset.board; showBoard(); });
+window.addEventListener('online', () => {
+  if (posting && outcomes[postKey(posting)] === 'later') sendPosting();
+  else sendPending();
+});
 $('home-share').onclick = () => share('home-share');
 
 $('calibrate-open').onclick = () => showCalibrate(showChallenge);
@@ -1667,6 +2080,8 @@ if (DEBUG) {
 }
 loadStride();
 showHome();
+track('page_viewed');
+sendPending();
 })();
 </script>
 </body>
