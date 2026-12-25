@@ -2,4 +2,13 @@
 
 A daily game of distance and rotation, played on a black screen. Memorize the challenge, then slide your phone along a table (Tabletop, the default, experimental) or walk the distance (Walk), and rotate the phone by the angle. Setup and debug options are at the top of `index.html`.
 
-The game is one file, `index.html`. The other files are for search engines, link previews and icons. The live site is https://www.blindstride.com, and it deploys from `main`.
+The game is one file, `index.html`. `supabase/schema.sql` sets up the leaderboard. The other files are for search engines, link previews and icons. The live site is https://www.blindstride.com, and it deploys from `main`.
+
+## Leaderboard
+
+Playing never needs a name. Posting a score does, and there is one global board per mode.
+
+1. Create a Supabase project, paste `supabase/schema.sql` into its SQL editor and run it. It is safe to run again after a change.
+2. Put the project URL, the publishable key and the PostHog project key in the constants under "leaderboard and analytics" in `index.html`. All three are public by design. Never add a secret or service-role key. While they are empty, the game works without a leaderboard or analytics.
+
+Scores come from the player's phone, so they can be forged. The database only refuses implausible ones and second attempts. To review scores above 950, run `select * from public.scores where flagged` in the SQL editor.
