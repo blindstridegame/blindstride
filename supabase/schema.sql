@@ -1,5 +1,6 @@
 -- Blindstride leaderboard (v0.6). Paste this whole file into the Supabase SQL editor and run it.
 -- It is safe to run again: it replaces functions and policies, and keeps players and scores.
+-- It doesn't change tables that already exist. For those, run the files in migrations/.
 --
 -- The publishable key in index.html lets anyone read the board. It doesn't let them write to the
 -- tables: scores and names only go in through post_score and set_display_name, which apply the
@@ -30,13 +31,18 @@ create table if not exists public.scores (
   player_id uuid not null references public.players on delete cascade,
   display_name text not null,
   date date not null,                   -- the player's own calendar day
-  mode text not null check (mode in ('tabletop', 'walk')),
+  mode text not null,
   points int not null check (points between 0 and 1000),
-  distance_error numeric not null check (abs(distance_error) <= 30),   -- inches in Tabletop, meters in Walk
-  angle_error numeric not null check (abs(angle_error) <= 200),        -- degrees
+  distance_error numeric,               -- inches in Tabletop, meters in Walk, null in Rotate
+  angle_error numeric not null,         -- degrees
   created_at timestamptz not null default now(),
   flagged boolean not null generated always as (points > 950) stored,  -- worth a look; not rejected
-  unique (player_id, date, mode)        -- a second post is a 409
+  unique (player_id, date, mode),       -- a second post is a 409
+  constraint scores_mode_check check (mode in ('tabletop', 'walk', 'rotate')),
+  constraint scores_distance_error_check check (
+    case when mode = 'rotate' then distance_error is null
+    else distance_error is not null and abs(distance_error) <= 30 end),
+  constraint scores_angle_error_check check (abs(angle_error) <= case when mode = 'rotate' then 720 else 200 end)
 );
 create index if not exists scores_board on public.scores (date, mode, points desc);
 
