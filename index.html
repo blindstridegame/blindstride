@@ -1,10 +1,9 @@
 <!DOCTYPE html>
 <!--
-BLINDSTRIDE v0.9: a daily game of distance and rotation. One file, no build step, no dependencies.
+BLINDSTRIDE v0.9.1: a daily game of distance and rotation. One file, no build step, no dependencies.
 
   ROTATE     rotate the phone one way, then back the other. Playable anywhere. This is the
-             default until the player chooses another mode. Up to 2026-12-25 the daily
-             challenge was a single rotation, and it still is for those dates.
+             default until the player chooses another mode.
   SLIDE      slide the phone along a table, then rotate it. Distance comes from the
              accelerometer (experimental; see SLIDE in the sensor math section).
              In the code and the stored data this mode is called "tabletop".
@@ -51,7 +50,6 @@ DEBUG MODE (test the reveal and scoring at a desk)
     wiggle=8      halfway through the first leg, turn back by this much and go on
     wait=0        seconds between BEGIN and the rotation (default 1.5)
     gap=600       the sensors drop out for this many milliseconds halfway through the attempt
-    date=2026-12-25   the single rotation of the days before two legs
   To test a voided attempt, switch tabs while the screen is black, come back, and hold.
   window.blindstride exposes the challenge and scoring functions in debug mode only.
 
@@ -291,7 +289,7 @@ SENSOR LOG (check the sensors on a real walk)
       </div>
       <button type="button" class="link" id="calibrate-open"></button>
       <p id="experimental">Experimental tracking</p>
-      <p class="version">v0.9</p>
+      <p class="version">v0.9.1</p>
     </footer>
   </div>
 </main>
@@ -519,8 +517,6 @@ const ROTATE_REVERSAL = 12;           // degrees back from the furthest point th
 const ROTATE_MAX_GAP = 500;           // ms without readings that makes a rotation unreliable
 const ROTATE_BRIDGED_GAP = 3000;      // ms; across a gap up to this, the turn rates at both ends give an estimate
 const ROTATE_MAX = 540;               // degrees over both legs; a larger reading is implausible
-const SINGLE_ROTATE_UNTIL = '2026-12-25';             // the last day with a single rotation (v0.8)
-const SINGLE_SCORE_SCALE = 15, SINGLE_MAX = 360;      // and what counted then
 const ROTATE_MIN_REST = 300;          // ms; a shorter rest after BEGIN can't show the gyroscope's drift
 
 const MODES = ['rotate', 'tabletop', 'walk'];         // the first one is the default. Players know tabletop as Slide
@@ -603,19 +599,10 @@ function generateRotateChallenge(seed, weekend) {
   const { pick, side } = challengeDraws(seed);
   return { side: side(), angle: pick(60, weekend ? 240 : 200, 45), back: pick(40, weekend ? 200 : 160, 45) };
 }
-// The first version, without `back`. Days played with it keep it, so that posted scores stay true.
-function generateSingleRotateChallenge(seed, weekend) {
-  const { pick, side } = challengeDraws(seed);
-  return { side: side(), angle: pick(45, weekend ? 315 : 270, 45) };
-}
-
 const GENERATORS = { walk: generateChallenge, tabletop: generateTabletopChallenge, rotate: generateRotateChallenge };
 const SEED_OFFSETS = { walk: 0, tabletop: 1000000000, rotate: 2000000000 };      // keeps the daily challenges unrelated
 const dateSeed = key => Number(key.replaceAll('-', ''));
-function dailyChallenge(key, mode = 'walk') {
-  const generate = mode === 'rotate' && key <= SINGLE_ROTATE_UNTIL ? generateSingleRotateChallenge : GENERATORS[mode];
-  return generate(dateSeed(key) + SEED_OFFSETS[mode], isWeekend(key));
-}
+const dailyChallenge = (key, mode = 'walk') => GENERATORS[mode](dateSeed(key) + SEED_OFFSETS[mode], isWeekend(key));
 // Practice follows the same rules as today's challenge: same generators, same caps. The generators
 // already stay within the cap, so the clamp only matters if one of them is changed.
 function practiceChallenge(mode) {
@@ -1148,11 +1135,10 @@ const slidePoints = error => 500 * Math.exp(-error / 2.5);      // error in inch
 const anglePoints = error => 500 * Math.exp(-error / 12);       // error in degrees
 
 const legPoints = error => Math.round(500 * Math.exp(-error / ROTATE_SCORE_SCALE));               // error in degrees; 10° off = 303
-const singleRotatePoints = error => Math.round(1000 * Math.exp(-error / SINGLE_SCORE_SCALE));
 
 /* Turns a recorded Rotate attempt into a result. A dropout doesn't fail the attempt as in the other
    modes: it is scored, with a warning. Only an attempt without any readings can't be.
-   With two legs, `legErrors` holds both errors and `angleError` is how far off they are in total. */
+   `legErrors` holds the errors of both legs, and `angleError` is how far off they are in total. */
 function evaluateRotate({ challenge, readings, headings, beginAt, stopAt, voided }) {
   const used = readings.filter(r => r.t >= beginAt && r.t <= stopAt);
   if (!used.length) return { status: 'failed', challenge };
@@ -1161,23 +1147,12 @@ function evaluateRotate({ challenge, readings, headings, beginAt, stopAt, voided
 
   const side = challenge.side === 'right' ? 1 : -1;
   const { track, ...measured } = measureRotation(used, headings, beginAt, stopAt, gapped);
-  const rotated = track.at(-1).turn * side;
-  const result = {
-    mode: 'rotate', status: voided ? 'voided' : 'scored', challenge, rotated, ...measured, longestGap,
-    lifted: largestTilt(used) > MAX_TILT
-  };
-  if (!challenge.back) {
-    const angleError = rotated - challenge.angle;             // minus = under
-    return {
-      ...result, angleError, wrongWay: rotated < -5, doubtful: gapped || Math.abs(rotated) > SINGLE_MAX,
-      points: voided ? 0 : singleRotatePoints(Math.abs(angleError))
-    };
-  }
   const { first, second, peakAt } = splitLegs(track, side);
   const legErrors = [first - challenge.angle, second - challenge.back];
   const parts = legErrors.map(error => legPoints(Math.abs(error)));
   return {
-    ...result, legs: [first, second], peakMs: peakAt - beginAt, legErrors, angleError: Math.abs(legErrors[0]) + Math.abs(legErrors[1]),
+    mode: 'rotate', status: voided ? 'voided' : 'scored', challenge, ...measured, longestGap, lifted: largestTilt(used) > MAX_TILT,
+    legs: [first, second], peakMs: peakAt - beginAt, legErrors, angleError: Math.abs(legErrors[0]) + Math.abs(legErrors[1]),
     wrongWay: false, doubtful: gapped || first + second > ROTATE_MAX, parts, points: voided ? 0 : parts[0] + parts[1]
   };
 }
@@ -1245,8 +1220,9 @@ function evaluate({ challenge, readings, beginAt, pressAt, stopAt, stride, voide
 
    blindstride.game   = { last: {format: 2, date, status, distanceError, angleError, wrongWay, points},
                           tabletop: the same as `last` for Tabletop, with distanceError in inches,
-                          rotate: the same for Rotate, without distanceError. With two legs it has
-                                  legErrors: [first, second], and angleError is their total size,
+                          rotate: the same for Rotate, without distanceError. It has legErrors:
+                                  [first, second], and angleError is their total size. Without
+                                  legErrors it's from the first Rotate, a single rotation,
                           streak: {count, date},            shared by all modes
                           history: [{format: 2, date, distanceError, angleError, wrongWay, points, compass, gps}] }
                         Tabletop and Rotate entries in `history` have mode: "tabletop" or "rotate".
@@ -1276,6 +1252,7 @@ function loadGame() {
 const slot = mode => mode === 'walk' ? 'last' : mode;       // where `game` keeps a mode's latest result
 function playedOn(key, mode) {
   const last = game[slot(mode)];
+  if (mode === 'rotate' && !last?.legErrors) return null;     // a single rotation doesn't use up the day
   return last?.format === 2 && last.date === key ? last : null;
 }
 
@@ -1293,7 +1270,7 @@ function recordDaily(key, mode, result, checks) {
   if (mode !== 'walk') entry.mode = mode;
   game[slot(mode)] = { ...entry, status };
   if (status === 'scored') {
-    // The day may already count from another mode, or from the first version of the game.
+    // The day may already count from another mode, or from the first version of the game or of Rotate.
     game.streak = { count: streakOn(key) + (game.streak.date === key ? 0 : 1), date: key };
     game.history.push({ ...entry, ...checks });
   }
@@ -1457,10 +1434,8 @@ const formatInches = inches => `${inches.toFixed(1).replace(/^-/, '−').replace
 // shared results compare. Rotate only has angles: "5° over, 3° under" for its two legs.
 function formatErrors({ mode, distanceError, angleError, legErrors, wrongWay }) {
   if (legErrors) return legErrors.map(error => formatAngleError(error)).join(', ');
-  const angle = formatAngleError(angleError, wrongWay);
-  if (mode === 'rotate') return angle;
   const size = Math.abs(distanceError).toFixed(1);
-  return `${size}${mode === 'tabletop' ? '″' : 'm'} ${size === '0.0' ? 'off' : distanceError < 0 ? 'short' : 'long'} · ${angle}`;
+  return `${size}${mode === 'tabletop' ? '″' : 'm'} ${size === '0.0' ? 'off' : distanceError < 0 ? 'short' : 'long'} · ${formatAngleError(angleError, wrongWay)}`;
 }
 function formatAngleError(error, wrongWay) {
   const degrees = Math.round(Math.abs(error));
@@ -1469,13 +1444,15 @@ function formatAngleError(error, wrongWay) {
 
 const otherSide = side => side === 'right' ? 'left' : 'right';
 
-// The lines of a challenge (two, or one for a single rotation), with the numbers set apart so they can be large.
+// The two lines of a challenge, with the numbers set apart so they can be large.
 function challengeLines(c, mode) {
   const line = (what, amount, unit = '') =>
     `<li><span class="what">${what}</span> <span class="amount">${amount}${unit && `<span class="unit">${unit}</span>`}</span></li>`;
-  const distance = mode === 'rotate' ? '' : mode === 'tabletop' ? line('Slide', formatInches(c.distance))
+  const turn = line(`Rotate ${c.side}`, `${c.angle}°`);
+  if (mode === 'rotate') return turn + line(`then ${otherSide(c.side)}`, `${c.back}°`);
+  const distance = mode === 'tabletop' ? line('Slide', formatInches(c.distance))
     : line('Walk', formatLength(c.distance).replace(/[a-z]+$/, ''), units);
-  return distance + line(`Rotate ${c.side}`, `${c.angle}°`) + (c.back ? line(`then ${otherSide(c.side)}`, `${c.back}°`) : '');
+  return distance + turn;
 }
 
 function formatShare({ practice, date, mode }, result) {
@@ -1506,31 +1483,28 @@ const formatTurn = right => `${Math.round(Math.abs(right))}° ${right < 0 ? 'lef
 
 // Rotate, seen from above. The arcs show the way round, because past half a turn the direction the
 // phone ends up in doesn't. The second leg runs back on a smaller arc, from where the first one ended.
-function drawRotation({ challenge, rotated, legs }) {
-  const side = challenge.side === 'right' ? 1 : -1, cx = 170, cy = legs ? 104 : 122, phoneWide = legs ? 44 : 54, phoneLong = legs ? 92 : 112;
+function drawRotation({ challenge, legs }) {
+  const side = challenge.side === 'right' ? 1 : -1, cx = 170, cy = 104, phoneWide = 44, phoneLong = 92;
   const at = (radius, degrees) => `${(cx + radius * Math.sin(rad(degrees))).toFixed(1)} ${(cy - radius * Math.cos(rad(degrees))).toFixed(1)}`;
   const arc = (radius, from, to) => {
     const turn = Math.max(-359.9, Math.min(359.9, to - from));
     return `A${radius} ${radius} 0 ${Math.abs(turn) > 180 ? 1 : 0} ${turn > 0 ? 1 : 0} ${at(radius, from + turn)}`;
   };
-  const path = (radius, [first, second], color, extra = '') => {
-    const peak = first * side, end = (first - (second || 0)) * side, inner = second ? radius - 20 : radius;
-    return `<path d="M${at(radius, 0)}${arc(radius, 0, peak)}${second ? `L${at(inner, peak)}${arc(inner, peak, end)}` : ''}" fill="none" stroke="${color}" stroke-width="1.75" stroke-linejoin="round" ${extra}/>` +
+  // The phone where it ended, and the way it went to get there.
+  const route = (radius, [first, second], color, extra = '') => {
+    const peak = first * side, end = (first - second) * side, inner = second ? radius - 20 : radius;
+    return drawPhone(cx, cy, phoneWide, phoneLong, end, color, extra) +
+      `<path d="M${at(radius, 0)}${arc(radius, 0, peak)}${second ? `L${at(inner, peak)}${arc(inner, peak, end)}` : ''}" fill="none" stroke="${color}" stroke-width="1.75" stroke-linejoin="round" ${extra}/>` +
       `<circle cx="${at(inner, end).replace(' ', '" cy="')}" r="3.5" fill="${color}"/>`;
   };
-  const target = legs ? [challenge.angle, challenge.back] : [challenge.angle], actual = legs || [rotated], dashes = 'stroke-dasharray="4 5"';
-  const end = ([first, second = 0]) => (first - second) * side, outer = legs ? 98 : 92, inner = legs ? 89 : 78;
-  $('reveal-map').setAttribute('viewBox', legs ? '0 0 340 208' : '0 0 340 230');
+  const target = [challenge.angle, challenge.back];
+  $('reveal-map').setAttribute('viewBox', '0 0 340 208');
   $('reveal-map').innerHTML =
-    `<path d="M${cx} ${cy - phoneLong / 2 - 14}V${cy - outer - (legs ? 4 : 12)}" stroke="var(--line)" stroke-width="1"/>` +
+    `<path d="M${cx} ${cy - 60}V${cy - 102}" stroke="var(--line)" stroke-width="1"/>` +
     drawPhone(cx, cy, phoneWide, phoneLong, 0, 'var(--line)') +
-    drawPhone(cx, cy, phoneWide, phoneLong, end(target), 'var(--ink)', dashes) + path(inner, target, 'var(--ink)', dashes) +
-    drawPhone(cx, cy, phoneWide, phoneLong, end(actual), 'var(--accent)') + path(outer, actual, 'var(--accent)') +
-    // With two legs the numbers are in the table below the drawing.
-    (legs ? '' : drawText(0, 14, 'start', 'var(--dim)', 11, 'TARGET') + drawText(0, 33, 'start', 'var(--ink)', 15, formatTurn(end(target))) +
-    drawText(340, 14, 'end', 'var(--dim)', 11, 'YOU') + drawText(340, 33, 'end', 'var(--accent)', 15, formatTurn(end(actual))));
-  const words = ([first, second = 0]) => formatTurn(first * side) + (legs ? `, then ${Math.round(second)}° ${otherSide(challenge.side)}` : '');
-  $('reveal-map').setAttribute('aria-label', `Seen from above. Target ${words(target)}. You rotated the phone ${words(actual)}.`);
+    route(89, target, 'var(--ink)', 'stroke-dasharray="4 5"') + route(98, legs, 'var(--accent)');
+  const words = ([first, second]) => `${formatTurn(first * side)}, then ${Math.round(second)}° ${otherSide(challenge.side)}`;
+  $('reveal-map').setAttribute('aria-label', `Seen from above. Target ${words(target)}. You rotated the phone ${words(legs)}.`);
 }
 
 // One row for each leg: what was asked, what the player did, and what it scored.
@@ -1545,7 +1519,7 @@ function legRows({ challenge, legs, legErrors, parts }) {
 // and where it did (solid). The phone is assumed to rotate around its center. Tabletop is to
 // scale, in inches. Walk is in meters, with the phone enlarged so that its direction shows.
 function drawReveal({ mode, challenge, slid, walked, rotated, legs }) {
-  if (mode === 'rotate') return drawRotation({ challenge, rotated, legs });
+  if (mode === 'rotate') return drawRotation({ challenge, legs });
   $('reveal-map').setAttribute('viewBox', '0 0 340 230');
   const tabletop = mode === 'tabletop', actual = tabletop ? slid : walked;
   const format = tabletop ? formatInches : meters => formatLength(meters);
@@ -1620,7 +1594,7 @@ function showChallenge() {
 
   $('challenge').innerHTML = challengeLines(challenge, mode);
   $('challenge').classList.toggle('compact', !!played);
-  $('how').textContent = `Black screen. ${{ tabletop: 'Slide, rotate', walk: 'Walk, rotate', rotate: challenge.back ? 'Rotate, reverse' : 'Rotate' }[mode]}, hold to lock in.`;
+  $('how').textContent = `Black screen. ${{ tabletop: 'Slide, rotate', walk: 'Walk, rotate', rotate: 'Rotate, reverse' }[mode]}, hold to lock in.`;
   $('how').hidden = !!played;
   $('played').hidden = !played;
   if (played) {
@@ -1848,8 +1822,7 @@ async function showReady() {
   // In Rotate the tip is all there is to say, so it gets the size of the other modes' steps.
   $('ready-tip').className = round.mode === 'rotate' ? 'tip' : 'dim small';
   $('ready-tip').textContent = round.mode === 'rotate'
-    ? round.challenge.back ? 'Phone flat. Rotate one way, then back the other — screen stays black. Hold to lock when you’re done.'
-      : 'Phone flat. Spin it by feel — screen goes black, hold to lock when you think you’re there.'
+    ? 'Phone flat. Rotate one way, then back the other — screen stays black. Hold to lock when you’re done.'
     : round.mode === 'tabletop' ? 'Slide in one smooth motion — about 1–2 seconds. Too slow and tracking drifts. Hold it by the edges: a finger resting on the screen can lock in early.'
     : 'Pick open, level space with nothing to trip on. Eyes up.';
   $('no-wakelock').hidden = 'wakeLock' in navigator;
@@ -2037,9 +2010,9 @@ function showReveal(result, checks) {
   $('reveal-error').hidden = failed;
   $('reveal-map').toggleAttribute('hidden', failed);
   showScore('reveal-points', scored ? points : '');
-  $('reveal-breakdown').textContent = scored && parts && !result.legs ? `Distance ${parts[0]}/500 · Angle ${parts[1]}/500` : '';
+  $('reveal-breakdown').textContent = scored && !result.legs ? `Distance ${parts[0]}/500 · Angle ${parts[1]}/500` : '';
   $('reveal-points').hidden = !scored;
-  $('reveal-breakdown').hidden = !$('reveal-breakdown').textContent;        // a single rotation has only one part
+  $('reveal-breakdown').hidden = !$('reveal-breakdown').textContent;        // Rotate has a table instead
   $('reveal-legs').hidden = !scored || !result.legs;
   $('reveal-legs').innerHTML = scored && result.legs ? legRows(result) : '';
   const tabletop = round.mode === 'tabletop', rotate = round.mode === 'rotate';
@@ -2068,10 +2041,8 @@ function showReveal(result, checks) {
     ].join('\n');
   } else if (!failed && rotate) {
     $('reveal-log').textContent = [
-      ...result.legs ? [
-        `Leg 1      ${result.legs[0].toFixed(1)}° ${round.challenge.side}, peak at ${(result.peakMs / 1000).toFixed(2)}s`,
-        `Leg 2      ${result.legs[1].toFixed(1)}° ${otherSide(round.challenge.side)}${result.legs[1] ? '' : ', no reversal'}`
-      ] : [],
+      `Leg 1      ${result.legs[0].toFixed(1)}° ${round.challenge.side}, peak at ${(result.peakMs / 1000).toFixed(2)}s`,
+      `Leg 2      ${result.legs[1].toFixed(1)}° ${otherSide(round.challenge.side)}${result.legs[1] ? '' : ', no reversal'}`,
       `Alpha      ${result.alphaYaw === null ? 'none' : result.alphaYaw.toFixed(1) + '°'}${result.useAlpha ? ' (used)' : ''}`,
       `Gyroscope  ${result.gyroYaw.toFixed(1)}°${result.useAlpha ? '' : ' (used)'}`,
       `Drift      ${result.drift.toFixed(2)}°/s removed`,
@@ -2353,11 +2324,10 @@ function boardRow(line, date) {
   add(row, 'span', 'rank', line.rank);
   const who = add(row, 'div', 'who', '');
   add(who, 'p', 'name', line.name);
-  const challenge = date && dailyChallenge(date, boardMode);
-  // The board has one angle error for each score. With two legs it's how far off they were together.
-  add(who, 'p', 'detail', date ? challenge.back ? `${Math.round(Math.abs(line.angle_error))}° off in total` : formatErrors({
+  // The board has one angle error for each score. In Rotate it's how far off both legs were together.
+  add(who, 'p', 'detail', date ? boardMode === 'rotate' ? `${Math.round(Math.abs(line.angle_error))}° off in total` : formatErrors({
     mode: boardMode, distanceError: line.distance_error, angleError: line.angle_error,
-    wrongWay: line.angle_error + challenge.angle < -5
+    wrongWay: line.angle_error + dailyChallenge(date, boardMode).angle < -5
   }) : `${line.days} ${line.days === 1 ? 'day' : 'days'} · best ${line.best}`);
   add(row, 'span', 'points', line.points.toLocaleString('en-US'));
   return row;
@@ -2488,7 +2458,7 @@ function simulateSlide({ distance, side, angle }) {
 function simulateRotation({ side, angle, back }) {
   const PAUSE = 300, beginAt = walk.beginAt, gap = setting('gap', 0), wiggle = setting('wiggle', 0);
   const direction = (side === 'right' ? 1 : -1) * (params.get('wrong') === '1' ? -1 : 1);
-  const first = setting('leg1', angle + setting('aerr', 4)), second = back ? setting('leg2', back + setting('berr', -3)) : 0;
+  const first = setting('leg1', angle + setting('aerr', 4)), second = setting('leg2', back + setting('berr', -3));
   let end = Math.max(setting('wait', 1.5), 0) * 1000, before = 0;
   const start = end, moves = (wiggle ? [first / 2, -wiggle, first / 2 + wiggle, -second] : [first, -second]).filter(turn => turn).map(turn => {
     const move = { from: before, turn: turn * direction, at: end, ms: Math.abs(turn) / 90 * 1000 };
@@ -2579,7 +2549,7 @@ document.querySelectorAll('[data-units]').forEach(b => b.onclick = () => {
 if (!window.isSecureContext) console.info('Blindstride: motion sensors need HTTPS. Add ?debug=1 to try the game without them.');
 if (DEBUG) {
   window.blindstride = { mulberry32, dailyChallenge, practiceChallenge, generateChallenge, courseNumber, measureYaw, detectSteps, evaluate, distancePoints, anglePoints,
-    measureSlide, rotationStart, orientationYaw, evaluateTabletop, slidePoints, measureRotation, splitLegs, evaluateRotate, legPoints, singleRotatePoints };
+    measureSlide, rotationStart, orientationYaw, evaluateTabletop, slidePoints, measureRotation, splitLegs, evaluateRotate, legPoints };
   console.info(`Blindstride debug mode: ${SIMULATED ? 'motion is simulated' : 'motion comes from the real sensors'} and results are not saved.`);
 }
 loadStride();
