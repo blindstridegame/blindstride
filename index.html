@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <!--
-BLINDSTRIDE v0.9.1: a daily game of distance and rotation. One file, no build step, no dependencies.
+BLINDSTRIDE v0.10: a daily game of distance and rotation. No build step, no dependencies.
+The whole game is in this file. CHANGELOG.md lists the versions.
 
   ROTATE     rotate the phone one way, then back the other. Playable anywhere. This is the
              default until the player chooses another mode.
@@ -15,6 +16,7 @@ BLINDSTRIDE v0.9.1: a daily game of distance and rotation. One file, no build st
              them on. Left empty, the game works without them.
   PAGEVIEWS  counted by Vercel Web Analytics (the /_vercel/insights script in the head).
              It only loads on Vercel, with Analytics turned on in the project.
+  ADS        and the Ko-fi link are off until config.js is filled in. The game works without that file.
 
 HOW TO RUN
   Browsers only share motion sensors on a secure page, so serve this file over HTTPS:
@@ -187,6 +189,11 @@ SENSOR LOG (check the sensors on a real walk)
   footer { display: flex; align-items: center; gap: 16px; min-height: 44px; font-size: .8125rem; color: var(--dim); }
   footer button.link { font-size: inherit; }
   footer .version { margin-left: auto; }
+  .links { display: flex; flex-wrap: wrap; gap: 0 16px; font-size: .8125rem; color: var(--dim); }
+  .links a { display: flex; align-items: center; min-height: 44px; color: inherit; text-decoration: none; -webkit-tap-highlight-color: transparent; }
+  .links a:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+  .links .support { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
+  footer + .links { margin-top: -12px; }
   .units { display: flex; margin-left: -16px; }      /* lines the m up with the edge above */
   .units button.link[aria-pressed="true"] { color: var(--ink); font-weight: 700; text-decoration: underline; text-underline-offset: 5px; }
 
@@ -228,6 +235,12 @@ SENSOR LOG (check the sensors on a real walk)
     button { transition: none; }
     button:active { transform: none; }
   }
+
+  /* Ads sit after a whole screen, so they never move the game. The space above keeps them
+     at least 150px away from every button and link. */
+  .ad { max-width: 480px; margin: 0 auto; padding: 150px 20px calc(24px + env(safe-area-inset-bottom)); }
+  .ad ins { display: block; margin-top: 8px; }
+  .ad:has(ins[data-ad-status^="unfill"]) { display: none; }
 
   #live { position: absolute; left: 20px; bottom: calc(20px + env(safe-area-inset-bottom)); color: var(--dim); pointer-events: none; }
 
@@ -289,8 +302,14 @@ SENSOR LOG (check the sensors on a real walk)
       </div>
       <button type="button" class="link" id="calibrate-open"></button>
       <p id="experimental">Experimental tracking</p>
-      <p class="version">v0.9.1</p>
+      <p class="version">v0.10</p>
     </footer>
+    <nav class="links" aria-label="Site">
+      <a href="/how-to-play">How to play</a>
+      <a href="/about">About</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/contact">Contact</a>
+    </nav>
   </div>
 </main>
 
@@ -398,6 +417,12 @@ SENSOR LOG (check the sensors on a real walk)
     <p id="share-status" role="status"></p>
     <button type="button" id="reveal-board">SEE TODAY’S BOARD</button>
     <button type="button" id="reveal-home">DONE</button>
+    <nav class="links" aria-label="Site">
+      <a href="/how-to-play">How to play</a>
+      <a href="/about">About</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/contact">Contact</a>
+    </nav>
   </div>
 </main>
 
@@ -445,6 +470,7 @@ SENSOR LOG (check the sensors on a real walk)
 </main>
 <div id="flash" hidden></div>
 
+<script src="/config.js"></script>
 <script>
 (() => {
 'use strict';
@@ -1335,7 +1361,7 @@ function setName(name) {
 }
 
 const mayTrack = POSTHOG_KEY && !DEBUG && window.isSecureContext && navigator.doNotTrack !== '1' && !navigator.globalPrivacyControl;
-// Sends one event. No library, cookies or page addresses, and never the display name.
+// Sends one event. No library or cookies, and never the display name.
 function track(event, properties = {}) {
   if (!mayTrack) return;
   try {
@@ -1348,6 +1374,18 @@ function track(event, properties = {}) {
       })
     }).catch(() => {});
   } catch { /* analytics must never get in the way of the game */ }
+}
+// Where the player came from: the linking page without its query, and the campaign tags in the address.
+function visitSource() {
+  const source = {};
+  try {
+    const { origin, pathname } = new URL(document.referrer);
+    source.referrer = origin + pathname;
+  } catch { /* opened directly */ }
+  for (const tag of ['utm_source', 'utm_medium', 'utm_campaign']) {
+    if (params.get(tag)) source[tag] = params.get(tag).slice(0, 100);
+  }
+  return source;
 }
 const resultProperties = ({ distanceError, angleError, legErrors, points }, mode) => ({
   mode, points, angle_error: Number(angleError.toFixed(1)),
@@ -1548,6 +1586,46 @@ function drawReveal({ mode, challenge, slid, walked, rotated, legs }) {
     `You ${tabletop ? 'slid the phone' : 'walked'} ${format(actual)} and rotated ${tabletop ? 'it ' : ''}${turnText}.`);
 }
 
+/* ------------------------------------------------------------------ ads */
+
+// Off while ADSENSE_PUBLISHER_ID in config.js is empty: no script, no elements, no change on screen.
+// Otherwise there are exactly two units, after the results and after the leaderboard. The script
+// loads when the first of those screens opens, so never during the first attempt.
+const { ADSENSE_PUBLISHER_ID = '', ADSENSE_RESULTS_SLOT, ADSENSE_LEADERBOARD_SLOT } = window.siteConfig ?? {};
+const AD_CLIENT = ADSENSE_PUBLISHER_ID && `ca-${ADSENSE_PUBLISHER_ID.trim().replace(/^ca-/, '')}`;
+const AD_SLOTS = { reveal: ADSENSE_RESULTS_SLOT, board: ADSENSE_LEADERBOARD_SLOT };
+const ads = {};                         // the units made so far, by screen
+let adScript = null;
+
+function showAd(name) {
+  if (!AD_CLIENT) return;
+  for (const [id, unit] of Object.entries(ads)) unit.hidden = id !== name;
+  if (!(name in AD_SLOTS)) return;
+  if (!adScript) {
+    adScript = document.createElement('script');
+    adScript.async = true;
+    adScript.crossOrigin = 'anonymous';
+    adScript.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(AD_CLIENT)}`;
+    adScript.onerror = () => {          // blocked or offline: leave no empty space
+      for (const unit of Object.values(ads)) unit.remove();
+      for (const id in AD_SLOTS) delete AD_SLOTS[id];
+    };
+    document.head.append(adScript);
+  }
+  if (name === 'reveal' && $('share').hidden) {               // void or not measured: there is no score
+    if (ads.reveal) ads.reveal.hidden = true;
+    return;
+  }
+  if (ads[name] || !AD_SLOTS[name]) return;
+  const unit = ads[name] = document.createElement('aside');
+  unit.className = 'ad';
+  unit.innerHTML = '<p class="dim small">Advertisement</p><ins class="adsbygoogle" data-ad-format="auto" data-full-width-responsive="false"></ins>';
+  Object.assign(unit.lastChild.dataset, { adClient: AD_CLIENT, adSlot: AD_SLOTS[name] });
+  if (DEBUG) unit.lastChild.dataset.adtest = 'on';            // test ads, so that trying the game isn't an ad view
+  $(name).after(unit);
+  (window.adsbygoogle ??= []).push({});
+}
+
 /* ------------------------------------------------------------------ screens */
 
 let screen = '';
@@ -1564,6 +1642,7 @@ function show(name) {
   document.querySelector('meta[name="theme-color"]').content = name === 'walking' ? '#000000' : '#0a0a0b';
   $('flash').hidden = true;
   resetShare();
+  showAd(name);
   const next = [name, round.mode, round.practice].join();
   if (next !== view) {                  // Home and Practice share an element, so restart its animation
     $(name).style.animation = 'none';
@@ -2554,7 +2633,7 @@ if (DEBUG) {
 }
 loadStride();
 showHome();
-track('page_viewed');
+track('page_viewed', visitSource());
 sendPending();
 })();
 </script>
