@@ -2,7 +2,7 @@
 // Everything here is public. While a value is empty, the feature behind it is off and shows nothing.
 
 // Your AdSense publisher ID, such as 'ca-pub-1234567890123456'. It turns on /ads.txt and the AdSense script.
-const ADSENSE_PUBLISHER_ID = '';
+const ADSENSE_PUBLISHER_ID = 'ca-pub-1300878537775193';
 // The number of each ad unit (data-ad-slot in the code AdSense gives you). Make two responsive
 // display units in AdSense. A place without a number shows no ad.
 const ADSENSE_RESULTS_SLOT = '';        // below the score, on the results screen
