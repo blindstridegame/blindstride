@@ -1,0 +1,34 @@
+/* The content pages. Colors and type match the game, whose own styles are inside index.html. */
+:root { --bg: #0a0a0b; --ink: #f2efe9; --dim: #96928a; --line: #4a4843; --track: #1b1b1c; --accent: #ff5c1a; color-scheme: dark; }
+* { box-sizing: border-box; margin: 0; }
+html { background: var(--bg); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  max-width: 480px; min-height: 100vh; min-height: 100dvh; margin: 0 auto;
+  padding: calc(12px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+    calc(12px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  display: flex; flex-direction: column; gap: 20px;
+  background: var(--bg); color: var(--ink);
+  font: 400 1rem/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased;
+}
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
+header a { display: flex; align-items: center; min-height: 44px; text-decoration: none; }
+header .brand { font-size: 1.25rem; font-weight: 700; letter-spacing: -.03em; }
+header .back { color: var(--dim); font-weight: 500; }
+main { display: grid; gap: 16px; }
+h1 { font-size: 2.25rem; line-height: 1.1; font-weight: 700; letter-spacing: -.045em; margin: 12px 0 4px; }
+h2 { font-size: 1.125rem; font-weight: 700; letter-spacing: -.02em; margin-top: 16px; }
+ul { padding: 0; list-style: none; display: grid; gap: 12px; }
+a { color: inherit; text-underline-offset: 4px; overflow-wrap: anywhere; }
+a:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+strong { font-weight: 700; }
+.dim { color: var(--dim); }
+.play {
+  display: grid; place-items: center; min-height: 64px; margin-top: 16px; border-radius: 14px;
+  background: var(--accent); color: #000; font-size: 1.125rem; font-weight: 800; letter-spacing: .04em; text-decoration: none;
+}
+footer { margin-top: auto; padding-top: 16px; }
+.links { display: flex; flex-wrap: wrap; gap: 0 16px; font-size: .8125rem; color: var(--dim); }
+.links a { display: flex; align-items: center; min-height: 44px; text-decoration: none; }
+.links a[aria-current] { color: var(--ink); }
+.links .support { color: var(--ink); text-decoration: underline; }
