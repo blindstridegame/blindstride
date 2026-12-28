@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.10.1 (2026-12-28)
+
+- AdSense publisher ID added, which turns on `/ads.txt`. No ads show yet, because the ad units have no numbers.
+
 ## v0.10 (2026-12-28)
 
 - New pages: How to play, About, Privacy and Contact, linked from the home and results screens.
