@@ -1,9 +1,9 @@
 <!DOCTYPE html>
 <!--
-BLINDSTRIDE v0.10.1: a daily game of distance and rotation. No build step, no dependencies.
+BLINDSTRIDE v0.11: a daily game of distance and rotation. No build step, no dependencies.
 The whole game is in this file. CHANGELOG.md lists the versions.
 
-  ROTATE     rotate the phone one way, then back the other. Playable anywhere. This is the
+  ROTATE     rotate the phone one way, then back the other, flat on a table. This is the
              default until the player chooses another mode.
   SLIDE      slide the phone along a table, then rotate it. Distance comes from the
              accelerometer (experimental; see SLIDE in the sensor math section).
@@ -38,6 +38,8 @@ DEBUG MODE (test the reveal and scoring at a desk)
     steps=0       nobody walks (tests "no steps detected")
     bias=0        gyroscope drift in degrees per second
     stride=0.7    stride length in meters; stride=none shows the first-run calibration
+    tilt=30       in Rotate and Slide, hold the phone tilted by this many degrees. The slider on the
+                  same screens does it too. It drives the tilt warning and the line on the reveal
     fail=denied   motion permission refused; fail=none is a device with no sensors
     date=2026-12-26   play the challenge for another date
   In Slide, derr is in inches (default -0.6, and aerr defaults to 4), and these also work:
@@ -184,6 +186,46 @@ SENSOR LOG (check the sensors on a real walk)
   .how { list-style: none; padding: 0; margin-top: 12px; display: grid; gap: 20px; counter-reset: how; }
   .how li { display: grid; grid-template-columns: 28px 1fr; font-size: 1.125rem; line-height: 1.4; counter-increment: how; }
   .tip { margin-top: 12px; font-size: 1.125rem; line-height: 1.4; }
+  #flat { position: relative; display: grid; gap: 8px; }
+  .flat-line { font-size: 1.25rem; line-height: 1.25; font-weight: 700; letter-spacing: -.02em; }
+  /* The warning takes the place of the tip, in the same space, so START never moves under a finger. */
+  .flat-swap { display: grid; align-items: start; }
+  .flat-swap > * { grid-area: 1 / 1; }
+  .flat-swap .off { visibility: hidden; }
+  #flat-warning { display: grid; grid-template-columns: 28px 1fr; gap: 10px; align-items: center; font-weight: 600; line-height: 1.35; }
+  #flat-warning svg { width: 28px; fill: none; stroke: var(--ink); stroke-width: 2; }
+  #flat-warning .bubble { fill: var(--accent); stroke: none; }
+  /* The phone goes from a tilted hand to flat on the table, then moves the way this mode does.
+     pages.css has a copy for the How to play page. */
+  .scene { position: relative; width: 240px; height: 112px; margin: 0 auto; perspective: 420px; perspective-origin: 50% 0; }
+  .scene svg { position: absolute; inset: 0; width: 240px; height: 112px; overflow: visible; fill: none; stroke: var(--line); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .scene .phone { position: absolute; left: 99px; top: 18px; width: 42px; height: 80px; border: 2.5px solid var(--ink); border-radius: 9px; background: var(--track); transform: translateY(16px) rotateX(60deg); }
+  .scene .phone::before { content: ""; position: absolute; left: 50%; top: 5px; width: 12px; height: 3px; margin-left: -6px; border-radius: 2px; background: var(--ink); }
+  .scene .phone svg { inset: 0; width: 100%; height: 100%; stroke: var(--accent); stroke-width: 4; }
+  .scene .hand { stroke: var(--dim); opacity: 0; }
+  .scene .hand path { fill: var(--bg); }
+  [data-flat="rotate"] .go-slide, [data-flat="tabletop"] .go-rotate { display: none; }
+  [data-flat="rotate"] .phone { animation: flat-rotate 3s ease-in-out infinite; }
+  [data-flat="tabletop"] .phone { animation: flat-slide 3s ease-in-out infinite; }
+  .scene .hand { animation: flat-hand 3s ease-in-out infinite; }
+  .scene .phone svg { animation: flat-arrow 3s linear infinite; }
+  @keyframes flat-rotate {
+    0%, 100% { transform: translateY(-8px) rotateX(12deg) rotateZ(-16deg); }
+    14% { transform: translateY(-8px) rotateX(16deg) rotateZ(-12deg); }
+    36%, 50% { transform: translateY(16px) rotateX(60deg) rotateZ(0deg); }
+    68% { transform: translateY(16px) rotateX(60deg) rotateZ(70deg); }
+    86%, 92% { transform: translateY(16px) rotateX(60deg) rotateZ(0deg); }
+  }
+  @keyframes flat-slide {
+    0%, 100% { transform: translateY(-8px) rotateX(12deg) translateY(0) rotateZ(-16deg); }
+    14% { transform: translateY(-8px) rotateX(16deg) translateY(0) rotateZ(-12deg); }
+    36%, 48% { transform: translateY(16px) rotateX(60deg) translateY(20px) rotateZ(0deg); }
+    66%, 70% { transform: translateY(16px) rotateX(60deg) translateY(-18px) rotateZ(0deg); }
+    86%, 92% { transform: translateY(16px) rotateX(60deg) translateY(-18px) rotateZ(60deg); }
+  }
+  @keyframes flat-hand { 0%, 14%, 100% { opacity: 1; transform: none; } 30%, 92% { opacity: 0; transform: translateY(18px); } }
+  @keyframes flat-arrow { 0%, 36% { opacity: 0; } 42%, 90% { opacity: 1; } 96%, 100% { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .scene .phone, .scene .hand, .scene .phone svg { animation: none !important; } }
   .how li::before { content: counter(how); color: var(--dim); font-weight: 600; }
 
   footer { display: flex; align-items: center; gap: 16px; min-height: 44px; font-size: .8125rem; color: var(--dim); }
@@ -229,6 +271,20 @@ SENSOR LOG (check the sensors on a real walk)
   #board-name { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .actions .pair button { padding: 0 8px; }
 
+  /* With the graphic on Home, the numbers give way on shorter screens, so that START stays in view. */
+  @media (max-height: 740px) {
+    #home.teaching { gap: 12px; }
+    .teaching .today { margin-top: 0; gap: 4px; }
+    .teaching .challenge .amount { font-size: 3.25rem; }
+  }
+  @media (max-height: 620px) {
+    .teaching .challenge { display: flex; flex-wrap: wrap; gap: 0 20px; }
+    .teaching .challenge li { gap: 6px; }
+    .teaching .challenge .what { font-size: 1.25rem; }
+    .teaching .challenge .amount { font-size: 1.5rem; line-height: 1.4; letter-spacing: -.03em; }
+    .teaching .challenge .unit { font-size: 1em; margin: 0; }
+    .scene { zoom: .85; }
+  }
   @media (max-height: 620px) { .screen { gap: 12px; } .today { margin-top: 0; } .actions { gap: 8px; } .how { gap: 12px; margin-top: 0; } }
   @media (prefers-reduced-motion: reduce) {
     .screen, #flash, .row.waiting > * { animation: none; }
@@ -281,6 +337,27 @@ SENSOR LOG (check the sensors on a real walk)
     <ol class="challenge" id="challenge" aria-label="Challenge"></ol>
     <p id="how" class="dim"></p>
   </div>
+  <!-- How to hold the phone in Rotate and Slide. Shown here and on the Ready screen; showFlat moves it. -->
+  <div id="flat" hidden>
+    <div class="scene" aria-hidden="true">
+      <svg viewBox="0 0 240 112"><path d="M74 34H166L214 110H26Z"/></svg>
+      <svg class="hand" viewBox="0 0 240 112"><path d="M176 112C174 92 166 84 158 76L146 52C142 44 134 48 136 56L142 74H100C92 74 92 84 100 84H104C98 86 100 95 107 94C104 98 107 104 114 103L132 112"/></svg>
+      <div class="phone">
+        <svg class="go-rotate" viewBox="0 0 37 75"><path d="M7 40A12 12 0 1 1 28 46M37 41L28 46L27 36"/></svg>
+        <svg class="go-slide" viewBox="0 0 37 75"><path d="M18.5 58V20M8 31L18.5 20L29 31"/></svg>
+      </div>
+    </div>
+    <p class="flat-line">Phone flat on the table, screen up. It stays there — slide and spin it, don’t lift it.</p>
+    <div class="flat-swap">
+      <p id="flat-tip" class="dim"></p>
+      <div id="flat-warning" class="off" aria-hidden="true">
+        <svg viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="12"/><circle cx="14" cy="14" r="4.5" stroke="var(--line)"/><circle class="bubble" cx="19.5" cy="8.5" r="3.5"/></svg>
+        <p>You’re holding it tilted — put it flat on the table for a real score.</p>
+      </div>
+    </div>
+    <p id="flat-status" class="sr" role="status"></p>
+    <label id="flat-debug" class="tuning small" hidden><span>Simulated tilt <span id="flat-degrees"></span></span> <input id="flat-tilt" type="range" min="0" max="90"></label>
+  </div>
   <div id="played" class="result" hidden>
     <p class="score" id="played-points"></p>
     <p class="headline" id="played-error"></p>
@@ -302,7 +379,7 @@ SENSOR LOG (check the sensors on a real walk)
       </div>
       <button type="button" class="link" id="calibrate-open"></button>
       <p id="experimental">Experimental tracking</p>
-      <p class="version">v0.10.1</p>
+      <p class="version">v0.11</p>
     </footer>
     <nav class="links" aria-label="Site">
       <a href="/how-to-play">How to play</a>
@@ -364,11 +441,6 @@ SENSOR LOG (check the sensors on a real walk)
     <button type="button" class="link" id="ready-cancel">← Back</button>
   </header>
   <ol class="challenge compact" id="ready-challenge" aria-label="Challenge"></ol>
-  <ol class="how" id="ready-tabletop">
-    <li>Lay the phone flat, top edge pointing away. After BEGIN, wait one second.</li>
-    <li>Slide it straight ahead and stop. Then rotate it. Never lift.</li>
-    <li>Press and hold the black screen to lock in.</li>
-  </ol>
   <ol class="how" id="ready-walk" hidden>
     <li>Hold the phone flat, top edge pointing ahead. After BEGIN, stand still one second.</li>
     <li>Walk straight and stop. Then stand still and rotate the phone, keeping it flat.</li>
@@ -396,6 +468,7 @@ SENSOR LOG (check the sensors on a real walk)
   <div class="result">
     <p id="reveal-flag" class="warn"></p>
     <p class="score" id="reveal-points"></p>
+    <p id="reveal-tilted" class="warn" hidden>That was played tilted — flat on the table scores way better.</p>
     <p class="headline" id="reveal-error"></p>
     <p id="reveal-note" class="dim"></p>
   </div>
@@ -545,6 +618,11 @@ const ROTATE_BRIDGED_GAP = 3000;      // ms; across a gap up to this, the turn r
 const ROTATE_MAX = 540;               // degrees over both legs; a larger reading is implausible
 const ROTATE_MIN_REST = 300;          // ms; a shorter rest after BEGIN can't show the gyroscope's drift
 
+// Rotate and Slide are played flat on a table. These only drive advice: tilt never blocks or changes a score.
+const WARN_TILT_DEG = 20;             // degrees; tilted by more than this gets the warning
+const CLEAR_TILT_DEG = 12;            // degrees; and by less than this clears it
+const WARN_TILT_MS = 800;             // ms; how long the phone must stay tilted first
+
 const MODES = ['rotate', 'tabletop', 'walk'];         // the first one is the default. Players know tabletop as Slide
 
 const params = new URLSearchParams(location.search);
@@ -552,6 +630,7 @@ const SIMULATED = params.get('debug') === '1';        // simulated sensors, for 
 const SENSORS = params.get('debug') === 'sensors';    // real sensors with a live readout
 const TRACE_MS = 50;                                  // spacing of the samples in a copied trace
 const DEBUG = SIMULATED || SENSORS;                   // neither one ever saves
+let simulatedTilt = SIMULATED ? Math.max(0, Math.min(90, setting('tilt', 0))) : 0;     // degrees, for Rotate and Slide
 let slideCalibration = DEBUG ? setting('cal', SLIDE_CALIBRATION) : SLIDE_CALIBRATION;
 const LOG = !DEBUG && params.get('log') === '1';
 const $ = id => document.getElementById(id);
@@ -1067,16 +1146,18 @@ function rotationStart(readings, yaw) {
   return i;
 }
 
-// Largest angle between the screen and level. Gravity is smoothed, so pushing the phone doesn't count.
-function largestTilt(readings) {
-  let gravity = readings[0].a, largest = 0;
-  readings.forEach((r, i) => {
+// Degrees between the screen and level, from one reading of gravity.
+const tiltOf = ([x, y, z]) => Math.acos(Math.min(1, Math.abs(z) / (Math.hypot(x, y, z) || 1))) * 180 / Math.PI;
+
+// The largest and the average tilt. Gravity is smoothed, so pushing the phone doesn't count.
+function measureTilt(readings) {
+  let gravity = readings[0].a;
+  const tilts = readings.map((r, i) => {
     const k = i ? 1 - Math.exp(-(r.t - readings[i - 1].t) / GRAVITY_MS) : 0;
     gravity = gravity.map((v, axis) => v + (r.a[axis] - v) * k);
-    const level = Math.min(1, Math.abs(gravity[2]) / (Math.hypot(...gravity) || 1));
-    largest = Math.max(largest, Math.acos(level) * 180 / Math.PI);
+    return tiltOf(gravity);
   });
-  return largest;
+  return { max: tilts.reduce((a, b) => Math.max(a, b)), mean: mean(tilts) };
 }
 
 /* TABLETOP AND ROTATE: the phone lies flat, so deviceorientation's alpha is the turn around the
@@ -1174,10 +1255,11 @@ function evaluateRotate({ challenge, readings, headings, beginAt, stopAt, voided
   const side = challenge.side === 'right' ? 1 : -1;
   const { track, ...measured } = measureRotation(used, headings, beginAt, stopAt, gapped);
   const { first, second, peakAt } = splitLegs(track, side);
+  const tilt = measureTilt(used);
   const legErrors = [first - challenge.angle, second - challenge.back];
   const parts = legErrors.map(error => legPoints(Math.abs(error)));
   return {
-    mode: 'rotate', status: voided ? 'voided' : 'scored', challenge, ...measured, longestGap, lifted: largestTilt(used) > MAX_TILT,
+    mode: 'rotate', status: voided ? 'voided' : 'scored', challenge, ...measured, longestGap, tilt, lifted: tilt.max > MAX_TILT,
     legs: [first, second], peakMs: peakAt - beginAt, legErrors, angleError: Math.abs(legErrors[0]) + Math.abs(legErrors[1]),
     wrongWay: false, doubtful: gapped || first + second > ROTATE_MAX, parts, points: voided ? 0 : parts[0] + parts[1]
   };
@@ -1192,7 +1274,7 @@ function evaluateTabletop({ challenge, readings, headings, beginAt, pressAt, sto
   const gap = times.some((t, i) => i && t - times[i - 1] > MAX_SENSOR_GAP);
   if (!used.length || (gap && !voided)) return { status: 'failed', challenge };
 
-  const { yaw, drift } = measureYaw(used, beginAt);
+  const { yaw, drift } = measureYaw(used, beginAt), tilt = measureTilt(used);
   const slide = measureSlide(used, yaw, beginAt, pressAt);
   const gyroYaw = yaw.at(-1), alphaYaw = orientationYaw(headings, beginAt, stopAt);
   const useAlpha = alphaYaw !== null && Math.abs(alphaYaw - gyroYaw) <= MAX_YAW_MISMATCH;
@@ -1207,7 +1289,7 @@ function evaluateTabletop({ challenge, readings, headings, beginAt, pressAt, sto
     mode: 'tabletop', status: voided ? 'voided' : 'scored', challenge, slid, rotated, drift,
     distanceError, angleError, wrongWay: rotated < -5, slide,
     moved: slide.moved, doubtful: !slide.reliable || !slide.moved || slide.inches < 0 || slide.inches > MAX_SLIDE,
-    lifted: largestTilt(used) > MAX_TILT, gyroYaw, alphaYaw, useAlpha,
+    tilt, lifted: tilt.max > MAX_TILT, gyroYaw, alphaYaw, useAlpha,
     points: voided ? 0 : total,
     parts: [Math.round(fromDistance), total - Math.round(fromDistance)]
   };
@@ -1387,9 +1469,13 @@ function visitSource() {
   }
   return source;
 }
-const resultProperties = ({ distanceError, angleError, legErrors, points }, mode) => ({
+const playedTilted = ({ tilt }) => !!tilt && tilt.mean > WARN_TILT_DEG;       // never in Walk, which has no tilt
+const tiltProperties = result => result.tilt
+  ? { mean_tilt_deg: Number(result.tilt.mean.toFixed(1)), played_tilted: playedTilted(result) } : {};
+const resultProperties = ({ distanceError, angleError, legErrors, points, tilt }, mode) => ({
   mode, points, angle_error: Number(angleError.toFixed(1)),
   ...mode !== 'rotate' && { distance_error: Number(distanceError.toFixed(2)) },
+  ...tiltProperties({ tilt }),
   ...legErrors && { leg1_error: Number(legErrors[0].toFixed(1)), leg2_error: Number(legErrors[1].toFixed(1)) }
 });
 
@@ -1643,6 +1729,7 @@ function show(name) {
   $('flash').hidden = true;
   resetShare();
   showAd(name);
+  showFlat(name);
   const next = [name, round.mode, round.practice].join();
   if (next !== view) {                  // Home and Practice share an element, so restart its animation
     $(name).style.animation = 'none';
@@ -1673,8 +1760,8 @@ function showChallenge() {
 
   $('challenge').innerHTML = challengeLines(challenge, mode);
   $('challenge').classList.toggle('compact', !!played);
-  $('how').textContent = `Black screen. ${{ tabletop: 'Slide, rotate', walk: 'Walk, rotate', rotate: 'Rotate, reverse' }[mode]}, hold to lock in.`;
-  $('how').hidden = !!played;
+  $('how').textContent = 'Black screen. Walk, rotate, hold to lock in.';
+  $('how').hidden = !!played || mode !== 'walk';      // the others show #flat instead
   $('played').hidden = !played;
   if (played) {
     showScore('played-points', scored ? played.points : 'Void');
@@ -1890,19 +1977,69 @@ function showMeasured(value, detail) {
   window.scrollTo(0, 0);
 }
 
+/* ------------------------------------------------------------------ flat on the table (Rotate and Slide) */
+
+let lastTilt = null;                    // degrees; null until this screen has had a reading
+let tiltedSince = null;                 // when the phone was first tilted too far, in event time
+let tiltTimer = 0;                      // debug only: feeds in the slider's tilt
+
+// Shows the graphic and the copy on the two screens before an attempt, and watches the tilt there.
+function showFlat(name) {
+  const on = round.mode !== 'walk' && (name === 'ready' || (name === 'home' && !$('start').hidden));
+  $('flat').hidden = !on;
+  $('home').classList.toggle('teaching', on && name === 'home');
+  if (!on) return stopTilt();
+  if (!$(name).contains($('flat'))) $(name === 'home' ? 'played' : 'ready-tip').before($('flat'));
+  $('flat').dataset.flat = round.mode;
+  $('flat-tip').textContent = `Screen goes black. ${round.mode === 'rotate' ? 'Rotate one way, then back the other' : 'Slide, then rotate'}. Hold to lock.`;
+  $('flat-debug').hidden = !SIMULATED;
+  watchTilt();
+}
+
+// Only listens, and never asks: without permission no readings arrive, so there is no warning.
+function watchTilt() {
+  if (SIMULATED) {
+    clearInterval(tiltTimer);
+    tiltTimer = setInterval(() => noteTilt(simulatedTilt, performance.now()), 50);
+    return;
+  }
+  window.removeEventListener('devicemotion', onTilt);
+  window.addEventListener('devicemotion', onTilt);
+}
+function stopTilt() {
+  clearInterval(tiltTimer);
+  window.removeEventListener('devicemotion', onTilt);
+  lastTilt = tiltedSince = null;
+  warnTilt(false);
+}
+function onTilt(e) {
+  const a = e.accelerationIncludingGravity;
+  if (a && [a.x, a.y, a.z].every(isNumber) && Math.hypot(a.x, a.y, a.z) > 0) noteTilt(tiltOf([a.x, a.y, a.z]), e.timeStamp);
+}
+function noteTilt(tilt, now) {
+  lastTilt = tilt;
+  if (tilt <= WARN_TILT_DEG) tiltedSince = null;
+  else tiltedSince ??= now;
+  if (tilt < CLEAR_TILT_DEG) warnTilt(false);
+  else if (tiltedSince !== null && now - tiltedSince >= WARN_TILT_MS) warnTilt(true);
+}
+function warnTilt(on) {
+  if ($('flat-warning').classList.contains('off') === !on) return;
+  $('flat-warning').classList.toggle('off', !on);
+  $('flat-tip').classList.toggle('off', on);
+  $('flat-status').textContent = on ? $('flat-warning').textContent.trim() : '';      // for screen readers
+}
+
 /* ------------------------------------------------------------------ the Ready screen */
 
 // Called from a tap, so that the browser can show its permission prompt.
 async function showReady() {
   setTitle('ready-title');
   $('ready-walk').hidden = round.mode !== 'walk';
-  $('ready-tabletop').hidden = round.mode !== 'tabletop';
   $('ready-challenge').innerHTML = challengeLines(round.challenge, round.mode);
-  // In Rotate the tip is all there is to say, so it gets the size of the other modes' steps.
-  $('ready-tip').className = round.mode === 'rotate' ? 'tip' : 'dim small';
-  $('ready-tip').textContent = round.mode === 'rotate'
-    ? 'Phone flat. Rotate one way, then back the other — screen stays black. Hold to lock when you’re done.'
-    : round.mode === 'tabletop' ? 'Slide in one smooth motion — about 1–2 seconds. Too slow and tracking drifts. Hold it by the edges: a finger resting on the screen can lock in early.'
+  $('ready-tip').hidden = round.mode === 'rotate';        // #flat says it all
+  $('ready-tip').textContent = round.mode === 'tabletop'
+    ? 'Top edge pointing away. After BEGIN, wait one second, then slide straight ahead in one smooth motion of 1–2 seconds. Hold it by the edges: a finger resting on the screen can lock in early.'
     : 'Pick open, level space with nothing to trip on. Eyes up.';
   $('no-wakelock').hidden = 'wakeLock' in navigator;
   $('motion-status').className = 'dim small';
@@ -1926,6 +2063,7 @@ async function showReady() {
   if (!stride && round.mode === 'walk') return showCalibrate(() => stride ? showReady() : showChallenge());
   $('motion-status').textContent = 'Sensors ready';
   $('begin').disabled = false;
+  if (round.mode !== 'walk') watchTilt();                 // again, now that permission is certain
   startGps();
 }
 
@@ -1949,7 +2087,9 @@ function beginWalk() {
   readings = [];
   compass = null;
   walk = { beginAt: performance.now(), voided: false, locked: false };
-  track(round.practice ? 'practice_started' : 'daily_started', { mode: round.mode });
+  track(round.practice ? 'practice_started' : 'daily_started', {
+    mode: round.mode, ...round.mode !== 'walk' && { start_tilt_deg: lastTilt === null ? null : Number(lastTilt.toFixed(1)) }
+  });
   $('hold').className = '';
   headings = lastHeading ? [{ ...lastHeading, t: walk.beginAt }] : [];
   show('walking');
@@ -2009,7 +2149,7 @@ function endWalk(pressAt, stopAt) {
 
 function finished(result) {
   if (result.status !== 'scored') return;
-  if (round.practice) return track('practice_finished', { mode: round.mode });
+  if (round.practice) return track('practice_finished', { mode: round.mode, ...tiltProperties(result) });
   track('daily_finished', resultProperties(result, round.mode));
   if (BOARD_ON && !DEBUG) startPosting(result);
 }
@@ -2095,12 +2235,16 @@ function showReveal(result, checks) {
   $('reveal-legs').hidden = !scored || !result.legs;
   $('reveal-legs').innerHTML = scored && result.legs ? legRows(result) : '';
   const tabletop = round.mode === 'tabletop', rotate = round.mode === 'rotate';
+  // The line about playing tilted already says what the lifted note would.
+  const noted = { ...result, lifted: result.lifted && !(scored && playedTilted(result)) };
   const note = failed ? `Your phone stopped sending motion readings during the ${round.mode === 'walk' ? 'walk' : 'attempt'}.${round.practice ? '' : ' Today’s attempt is still yours.'}`
-    : tabletop ? tabletopNote(result)
-    : rotate ? rotateNote(result)
+    : tabletop ? tabletopNote(noted)
+    : rotate ? rotateNote(noted)
     : scored && result.steps === 0 ? 'No steps detected — check calibration.' : '';
   $('reveal-note').textContent = note;
   $('reveal-note').hidden = !note;
+
+  $('reveal-tilted').hidden = !scored || !playedTilted(result);
 
   showStreak('reveal-streak');
 
@@ -2519,11 +2663,11 @@ function simulateSlide({ distance, side, angle }) {
     const p = (t - 1500) / slideMs, sliding = p > 0 && p < 1, seconds = slideMs / 1000;
     const push = sliding ? meters / seconds ** 2 * (60 * p - 180 * p ** 2 + 120 * p ** 3) : 0;
     const q = Math.max(0, Math.min(1, (t - turnAt) / turnMs)), turning = q > 0 && q < 1;
-    const tilt = lifted ? 40 * Math.sin(Math.PI * q) : 0, tiltRate = lifted && turning ? 40 * Math.PI * Math.cos(Math.PI * q) / turnMs * 1000 : 0;
-    const up = [0, Math.sin(rad(tilt)), Math.cos(rad(tilt))], rate = turning ? turn / turnMs * 1000 : 0;
+    const tilt = simulatedTilt + (lifted ? 40 * Math.sin(Math.PI * q) : 0), tiltRate = lifted && turning ? 40 * Math.PI * Math.cos(Math.PI * q) / turnMs * 1000 : 0;
+    const up = [0, Math.sin(rad(tilt)), Math.cos(rad(tilt))], ahead = [0, up[2], -up[1]], rate = turning ? turn / turnMs * 1000 : 0;
     list.push({
       t: beginAt + t,
-      a: up.map((v, axis) => v * 9.81 + (axis === 1 ? push : 0) + shake(sliding ? 0.3 : 0.06)),
+      a: up.map((v, axis) => v * 9.81 + ahead[axis] * push + shake(sliding ? 0.3 : 0.06)),
       g: up.map((v, axis) => -v * rate + (axis === 0 ? tiltRate : 0) + (axis === 2 ? -drift : 0) + shake(0.1))
     });
     turns.push({ t: beginAt + t, alpha: (720 + 10 - turn * q) % 360 });  // starts near 0° to cross it
@@ -2554,7 +2698,7 @@ function simulateRotation({ side, angle, back }) {
     const move = moves.findLast(m => t >= m.at) ?? { from: 0, turn: 0, at: 0, ms: 1 };
     const p = Math.min(1, (t - move.at) / move.ms), turning = move.turn !== 0 && p < 1;
     const rate = turning ? move.turn * Math.PI / 2 * Math.sin(Math.PI * p) / move.ms * 1000 : 0;
-    const tilt = lifted ? 40 * Math.sin(Math.PI * p) : 0, tiltRate = lifted && turning ? 40 * Math.PI * Math.cos(Math.PI * p) / move.ms * 1000 : 0;
+    const tilt = simulatedTilt + (lifted ? 40 * Math.sin(Math.PI * p) : 0), tiltRate = lifted && turning ? 40 * Math.PI * Math.cos(Math.PI * p) / move.ms * 1000 : 0;
     const up = [0, Math.sin(rad(tilt)), Math.cos(rad(tilt))];
     list.push({
       t: beginAt + t,
@@ -2618,6 +2762,11 @@ $('slide-calibration').onchange = e => {  // debug only: measure the same attemp
   if (value > 0) slideCalibration = value;
   showReveal(evaluateTabletop(lastTabletop));
 };
+
+const showSimulatedTilt = () => { $('flat-degrees').textContent = `${simulatedTilt}°`; };
+$('flat-tilt').value = simulatedTilt;
+$('flat-tilt').oninput = e => { simulatedTilt = Number(e.target.value); showSimulatedTilt(); };
+showSimulatedTilt();
 
 document.querySelectorAll('[data-units]').forEach(b => b.onclick = () => {
   units = b.dataset.units;
