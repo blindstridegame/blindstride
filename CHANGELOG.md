@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.11 (2026-12-29)
+
+- Rotate and Slide show an animated graphic of the phone going flat on the table, with one blunt line and the mode's tip, on the home screen above START and on the screen after it.
+- A soft warning when the phone is held tilted there, if motion readings are already allowed. It never blocks START or BEGIN.
+- The results say so when an attempt was played tilted. The score still counts.
+- How to play starts both modes with putting the phone flat on a table.
+- `daily_started` and `practice_started` carry `start_tilt_deg`, and `daily_finished` and `practice_finished` carry `mean_tilt_deg` and `played_tilted`, in Rotate and Slide only.
+- `?debug=1` has a tilt slider, also set by `&tilt=30`.
+- Scoring, challenges, the leaderboard and Walk are unchanged.
+
 ## v0.10.1 (2026-12-28)
 
 - AdSense publisher ID added, which turns on `/ads.txt`. No ads show yet, because the ad units have no numbers.
